@@ -84,6 +84,7 @@
     async uploadShot() { return null; },
     async catalog() { return (demo.documents || []).filter((d) => d.audience === "students" && d.kind !== "Answer key"); },
     async setTier(id, tier) { const p = demo.profiles.find((x) => x.id === id); if (p) p.tier = tier; },
+    async settings() { return {}; },
     async shotUrl() { throw new Error("Screenshots open after Supabase is connected."); },
     async submitPayment(p) {
       const row = { id: "pay" + Date.now(), user_id: demoMe.id, email: demoMe.email, status: "pending", created_at: new Date().toISOString(), ...p };
@@ -167,6 +168,10 @@
       const { error } = await sb.from("documents").delete().eq("id", doc.id); fail(error);
     },
     async catalog() { const { data, error } = await this.client().rpc("doc_catalog"); fail(error); return data || []; },
+    async settings() {
+      const { data, error } = await sb.from("app_settings").select("key,value"); fail(error);
+      return Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+    },
     async setTier(id, tier) { const { error } = await sb.from("profiles").update({ tier }).eq("id", id); fail(error); },
     async listPeople() {
       const { data, error } = await sb.from("profiles").select("*").order("role").order("full_name"); fail(error); return data || [];

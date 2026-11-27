@@ -54,7 +54,7 @@
 
   const PAGES = [
     { id: "home", label: "Home", roles: ["admin", "teacher", "student", "visitor"] },
-    { id: "pay", label: "Reserve seat", roles: ["student"], when: () => myTier() === "free" || (myTier() === "reserved" && upgradePlans().length > 0) },
+    { id: "pay", label: "Reserve seat", roles: ["student", "admin"], when: () => myTier() === "free" || (myTier() === "reserved" && upgradePlans().length > 0) },
     { id: "classes", label: "Classes", roles: ["admin", "teacher", "student", "visitor"] },
     { id: "handouts", label: "Handouts", roles: ["admin", "teacher", "student", "visitor"] },
     { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student", "visitor"] },
@@ -76,6 +76,11 @@
     tables.forEach((t, i) => (S.data[t] = res[i]));
     S.data.catalog = isStaff() ? S.data.documents.filter((d) => levelOf(d) !== "teachers")
       : await Api.catalog().catch((e) => { console.error("catalog", e); return []; });
+    if (!isVisitor()) {
+      // The UPI ID lives in the private database (logged-in people only), not in the public files.
+      const st = await Api.settings().catch((e) => { console.error("settings", e); return {}; });
+      if (st.upi) cfg.PAYMENT = { ...(cfg.PAYMENT || {}), ...st.upi };
+    }
     S.data.payments = isAdmin() || S.me.role === "student" ? await Api.loadPayments().catch((e) => { console.error("payments", e); return []; }) : [];
     if (!isStaff()) { S.data.tasks = []; S.data.workbook = []; }
   }
@@ -659,7 +664,7 @@
   const payChip = (st) => h("span.chip", { class: st === "approved" ? "ok" : st === "rejected" ? "bad" : "warn" },
     st === "approved" ? "confirmed" : st === "rejected" ? "not confirmed" : "waiting for check");
 
-  const upgradePlans = () => (P().PLANS || []).filter((p) => p.amount > 0 && RANK[p.tier] > RANK[myTier()]);
+  const upgradePlans = () => (P().PLANS || []).filter((p) => p.amount > 0 && RANK[p.tier] > RANK[isStaff() ? "free" : myTier()]);
   const payOpen = () => !!P().UPI_ID && upgradePlans().length > 0;
 
   // The four levels, for visitors.
@@ -721,7 +726,8 @@
   }
 
   VIEWS.pay = (main) => {
-    main.append(h("section.sec", null, h("h1", null, myTier() === "free" ? "Reserve your seat" : "Take admission"),
+    if (isAdmin()) main.append(h("p.msg.ok", { style: "margin:0" }, "Admin preview: this is the page a free member sees. Scan the QR from another phone to test it. (The form at the bottom is hidden for you.)"));
+    main.append(h("section.sec", null, h("h1", null, myTier() === "reserved" ? "Take admission" : "Reserve your seat"),
       h("p.muted", { style: "margin:0" }, "Three easy steps. We confirm within 24 hours.")));
     const mine = S.data.payments || [];
     if (mine.some((p) => p.status === "pending")) { main.append(upgradeCard()); return; }
@@ -759,6 +765,7 @@
     const shot = h("input.input", { type: "file", accept: "image/*,application/pdf" });
     const btn = h("button.btn.primary", { type: "submit" }, "Send payment details");
     const out = h("div", { role: "status" });
+    if (isAdmin()) return;
     main.append(h("form.card", { onsubmit: async (e) => {
       e.preventDefault(); btn.disabled = true;
       out.replaceChildren(h("p.small.muted", null, "Sending…"));
@@ -796,7 +803,8 @@
     const box = h("div");
     let tab = "pending";
     main.append(h("section.sec", null, h("h1", null, "Payments"),
-      h("p.muted", { style: "margin:0" }, "Only you see this page. Match each UTR and amount with your bank app, then approve. The student gets an email at once.")));
+      h("p.muted", { style: "margin:0" }, "Only you see this page. Match each UTR and amount with your bank app, then approve. The student gets an email at once. ",
+        h("a", { href: "#pay" }, "See the student pay page →"))));
     const tabs = h("div.controls");
     main.append(tabs, box);
     const draw = () => {

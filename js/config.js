@@ -9,8 +9,8 @@ window.PORTAL_CONFIG = {
   STORAGE_LIMIT_MB: 1024, // Supabase free plan file storage
   // Payments by UPI. Leave UPI_ID empty to show "opens soon".
   PAYMENT: {
-    UPI_ID: "",          // e.g. "name@okhdfcbank" (the ID students pay to)
-    PAYEE_NAME: "",      // name the UPI app should show
+    UPI_ID: "",          // kept EMPTY here: the real UPI ID is in the private database (table app_settings, key "upi")
+    PAYEE_NAME: "",
     PLANS: [             // tier = the level this payment opens
       { name: "Seat reservation — January 2027 batch", amount: 25, tier: "reserved", note: "adjusted in the course fee" },
       // { name: "Full course (Founding Member price)", amount: 1600, tier: "full" },   // from January
