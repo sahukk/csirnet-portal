@@ -43,23 +43,28 @@
   const isStaff = () => S.me && (S.me.role === "admin" || S.me.role === "teacher");
 
   const PAGES = [
-    { id: "home", label: "Home", roles: ["admin", "teacher", "student"] },
-    { id: "classes", label: "Classes", roles: ["admin", "teacher", "student"] },
+    { id: "home", label: "Home", roles: ["admin", "teacher", "student", "applicant"] },
+    { id: "pay", label: "Join / Pay fee", roles: ["applicant"] },
+    { id: "classes", label: "Classes", roles: ["admin", "teacher", "student", "applicant"] },
     { id: "handouts", label: "Handouts", roles: ["admin", "teacher", "student"] },
-    { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student"] },
+    { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student", "applicant"] },
     { id: "teachers", label: "Teachers", roles: ["admin", "teacher"] },
-    { id: "calendar", label: "Calendar", roles: ["admin", "teacher", "student"] },
+    { id: "calendar", label: "Calendar", roles: ["admin", "teacher", "student", "applicant"] },
+    { id: "payments", label: "Payments", roles: ["admin"] },
     { id: "tasks", label: "Tasks", roles: ["admin", "teacher"] },
     { id: "workbook", label: "Workbook", roles: ["admin", "teacher"] },
     { id: "people", label: "People", roles: ["admin"] },
-    { id: "account", label: "My account", roles: ["admin", "teacher", "student"] },
+    { id: "account", label: "My account", roles: ["admin", "teacher", "student", "applicant"] },
   ];
 
   async function loadAll() {
-    const tables = ["sections", "classes", "calendar_phases", "documents", "not_covered"];
+    const tables = ["sections", "classes", "calendar_phases", "not_covered"];
+    if (S.me.role !== "applicant") tables.push("documents");
     if (isStaff()) tables.push("tasks", "workbook");
     const res = await Promise.all(tables.map((t) => Api.load(t).catch((e) => { console.error(t, e); return []; })));
     tables.forEach((t, i) => (S.data[t] = res[i]));
+    if (!S.data.documents) S.data.documents = [];
+    S.data.payments = S.me.role === "teacher" ? [] : await Api.loadPayments().catch((e) => { console.error("payments", e); return []; });
     if (!isStaff()) { S.data.tasks = []; S.data.workbook = []; }
   }
 
@@ -113,31 +118,83 @@
       h("h1", { style: "text-align:center" }, "CSIR NET course portal"),
       h("p.muted.small", { style: "text-align:center;margin:0" }, cfg.COURSE_NAME || ""));
     if (message) card.append(h("p.msg.bad", null, message));
-    if (Api.live) {
-      const email = h("input.input", { type: "email", autocomplete: "username", required: true });
-      const pw = h("input.input", { type: "password", autocomplete: "current-password", required: true });
-      const btn = h("button.btn.primary", { type: "submit" }, "Log in");
-      const out = h("p.small", { role: "status" });
-      const form = h("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
-        e.preventDefault(); btn.disabled = true; out.textContent = "Checking…"; out.className = "small";
-        try {
-          const me = await Api.signIn(email.value.trim(), pw.value);
-          if (!me) throw new Error("This account is not set up yet. Please contact the admin.");
-          if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
-          S.me = me; await enter();
-        } catch (err) {
-          out.className = "msg bad"; out.textContent = /invalid/i.test(err.message) ? "Email or password is wrong." : err.message;
-        } finally { btn.disabled = false; }
-      } }, h("label", null, "Email", email), h("label", null, "Password", pw), btn, out);
-      card.append(form, h("p.muted.small", { style: "margin:0" }, "No account? Accounts are made by the course admin. Forgot your password? Ask the admin to reset it."));
+    if (Api.live) { card.append(codeLogin(), passwordLogin());
     } else {
       card.append(h("div.demo-roles", null,
-        ["admin", "teacher", "student"].map((r) => h("button.btn", { class: r === "admin" ? "primary" : "", onclick: async () => {
+        ["admin", "teacher", "student", "applicant"].map((r) => h("button.btn", { class: r === "admin" ? "primary" : "", onclick: async () => {
           S.me = await Api.signIn(r); await enter();
-        } }, "Look around as " + r))));
+        } }, r === "applicant" ? "Look around as a new student (not paid yet)" : "Look around as " + r))));
     }
     box.append(card);
     app.append(box);
+  }
+
+  // Students: log in or join with a 6-digit code sent to their email (no password needed).
+  function codeLogin() {
+    const wrap = h("div", { style: "display:flex;flex-direction:column;gap:12px" });
+    const step1 = () => {
+      const name = h("input.input", { autocomplete: "name", placeholder: "Only if you are new" });
+      const email = h("input.input", { type: "email", autocomplete: "email", required: true, placeholder: "yourname@gmail.com" });
+      const btn = h("button.btn.primary", { type: "submit" }, "Send me a login code");
+      const out = h("p.small", { role: "status" });
+      wrap.replaceChildren(h("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
+        e.preventDefault(); btn.disabled = true; out.className = "small"; out.textContent = "Sending…";
+        const em = email.value.trim().toLowerCase();
+        try { await Api.sendCode(em, name.value.trim()); step2(em); }
+        catch (err) {
+          out.className = "msg bad";
+          out.textContent = /rate|security purposes|seconds/i.test(err.message) ? "Too many codes asked. Please wait a minute and try again." :
+            /signups not allowed/i.test(err.message) ? "New joining is not open yet. Please contact the admin." : err.message;
+        } finally { btn.disabled = false; }
+      } },
+        h("h2", { style: "font-size:1.05rem" }, "Log in or join with your email"),
+        h("label", null, "Email", email), h("label", null, "Your full name (new students)", name), btn, out,
+        h("p.muted.small", { style: "margin:0" }, "We email you a 6-digit code. No password to remember.")));
+    };
+    const step2 = (em) => {
+      const code = h("input.input", { inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6,8}", maxlength: 8, required: true,
+        style: "font-size:1.4rem;letter-spacing:.3em;text-align:center" });
+      const btn = h("button.btn.primary", { type: "submit" }, "Log in");
+      const out = h("p.small", { role: "status" });
+      wrap.replaceChildren(h("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
+        e.preventDefault(); btn.disabled = true; out.className = "small"; out.textContent = "Checking…";
+        try {
+          const me = await Api.verifyCode(em, code.value.trim());
+          if (!me) throw new Error("This account is not ready yet. Please try again in a minute.");
+          if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
+          S.me = me; await enter();
+        } catch (err) {
+          out.className = "msg bad"; out.textContent = /expired|invalid/i.test(err.message) ? "This code is wrong or too old. Ask for a new code." : err.message;
+        } finally { btn.disabled = false; }
+      } },
+        h("p.msg.ok", { style: "margin:0" }, "We sent a code to " + em + ". Check your inbox (and Spam)."),
+        h("label", null, "Code from the email", code), btn, out,
+        h("button.btn.sm", { type: "button", onclick: step1, style: "align-self:flex-start" }, "← Use another email / send again")));
+      code.focus();
+    };
+    step1();
+    return wrap;
+  }
+
+  // Teachers and admin (and anyone who set a password): email + password.
+  function passwordLogin() {
+    const email = h("input.input", { type: "email", autocomplete: "username", required: true });
+    const pw = h("input.input", { type: "password", autocomplete: "current-password", required: true });
+    const btn = h("button.btn", { type: "submit" }, "Log in with password");
+    const out = h("p.small", { role: "status" });
+    const form = h("form", { style: "display:flex;flex-direction:column;gap:12px;margin-top:8px", onsubmit: async (e) => {
+      e.preventDefault(); btn.disabled = true; out.textContent = "Checking…"; out.className = "small";
+      try {
+        const me = await Api.signIn(email.value.trim(), pw.value);
+        if (!me) throw new Error("This account is not set up yet. Please contact the admin.");
+        if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
+        S.me = me; await enter();
+      } catch (err) {
+        out.className = "msg bad"; out.textContent = /invalid/i.test(err.message) ? "Email or password is wrong." : err.message;
+      } finally { btn.disabled = false; }
+    } }, h("label", null, "Email", email), h("label", null, "Password", pw), btn, out);
+    return h("details", { style: "border-top:1px solid var(--line);padding-top:10px" },
+      h("summary", { class: "small", style: "cursor:pointer;color:var(--ink2)" }, "Teachers and admin: log in with password"), form);
   }
 
   async function enter() {
@@ -157,10 +214,13 @@
     const first = C.map((c) => c.week_of).filter(Boolean).sort()[0];
     const head = h("section.sec", null,
       h("h1", null, "Welcome, " + (S.me.full_name || "").split(" ").slice(0, 3).join(" ")),
-      h("p.muted", { style: "margin:0" }, S.me.role === "student"
+      h("p.muted", { style: "margin:0" }, S.me.role === "applicant"
+        ? "Look at the course plan and syllabus. Pay the course fee to open the class handouts."
+        : S.me.role === "student"
         ? "Your class handouts and syllabus are here. Download a handout before each class."
         : "The whole course at a glance: classes, handouts, teachers and tasks."));
     main.append(head);
+    if (S.me.role === "applicant") { main.append(admissionCard()); }
 
     const tiles = h("div.grid");
     const handouts = docs.filter((d) => d.kind === "Class handout");
@@ -176,6 +236,11 @@
         tile("Classes taught", taught, ""),
         tile("Open tasks", open, h("a", { href: "#tasks" }, "see tasks")),
         tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
+    } else if (S.me.role === "applicant") {
+      tiles.append(
+        tile("Classes in the course", C.length, h("a", { href: "#classes" }, "see the plan")),
+        tile("Course sections", (S.data.sections || []).length, h("a", { href: "#syllabus" }, "see the syllabus")),
+        tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
     } else {
       tiles.append(
         tile("Handouts available", handouts.length, h("a", { href: "#handouts" }, "open handouts")),
@@ -184,6 +249,11 @@
     }
     main.append(tiles);
 
+    if (isAdmin()) {
+      const waiting = (S.data.payments || []).filter((p) => p.status === "pending").length;
+      if (waiting) main.append(h("p.msg.bad", { style: "margin:0" }, h("b", null, `${waiting} payment${waiting > 1 ? "s" : ""} waiting to be checked. `),
+        h("a", { href: "#payments" }, "Check now →")));
+    }
     if (isStaff()) {
       main.append(h("section.sec", null, h("h2", null, "Handout progress"), progressBar(C), legend()));
     }
@@ -192,6 +262,7 @@
     main.append(h("section.sec", null, h("h2", null, "Coming up"),
       upcoming.length ? classTable(upcoming, false) : h("p.muted", null, "No dated classes ahead.")));
 
+    if (S.me.role === "applicant") return;
     const recent = docs.slice().sort((a, b) => String(b.uploaded_at || "").localeCompare(String(a.uploaded_at || ""))).slice(0, 5);
     main.append(h("section.sec", null, h("div.sec-head", null, h("h2", null, "Latest files"), h("a", { href: "#handouts", class: "small" }, "all files →")),
       recent.length ? h("div.card", null, h("div.files", null, recent.map(fileRow))) : h("p.muted", null, "No files yet.")));
@@ -549,6 +620,160 @@
     out.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  // ---------------- Payments ----------------
+  const P = () => cfg.PAYMENT || {};
+  const rupees = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
+  const payChip = (st) => h("span.chip", { class: st === "approved" ? "ok" : st === "rejected" ? "bad" : "warn" },
+    st === "approved" ? "confirmed" : st === "rejected" ? "not confirmed" : "waiting for check");
+
+  function admissionCard() {
+    const mine = S.data.payments || [];
+    const pend = mine.find((p) => p.status === "pending");
+    const rej = mine.find((p) => p.status === "rejected");
+    if (pend) return h("div.card", { style: "border-color:var(--turmeric)" },
+      h("h2", null, "Thank you! Your payment is being checked"),
+      h("p", { style: "margin:6px 0 0" }, `${rupees(pend.amount)} · UTR ${pend.utr} · sent ${fmtDate(pend.created_at)}`),
+      h("p.small.muted", { style: "margin:6px 0 0" }, "Your admission will be confirmed within 24 hours. We will email you, and the handouts will open here."));
+    return h("div.card", { style: "border-color:var(--leaf)" },
+      h("h2", null, "Join the course"),
+      rej ? h("p.msg.bad", { style: "margin:8px 0 0" }, `Your last payment (UTR ${rej.utr}) could not be confirmed${rej.admin_note ? ": " + rej.admin_note : "."} Please check and send again.`) : null,
+      h("p", { style: "margin:8px 0 10px" }, "Pay the course fee by UPI and send us the transaction number. We confirm within 24 hours."),
+      h("a.btn.primary", { href: "#pay" }, "Pay the fee →"));
+  }
+
+  function upiLink(plan) {
+    const q = new URLSearchParams({ pa: P().UPI_ID, pn: P().PAYEE_NAME || "AnkurX Books", am: String(plan.amount), cu: "INR",
+      tn: ("CSIR NET " + plan.name).slice(0, 40) });
+    return "upi://pay?" + q.toString().replace(/\+/g, "%20");
+  }
+  function qrImg(text) {
+    if (!window.qrcode) return h("p.small.muted", null, "QR code could not load. Use the UPI ID below.");
+    const q = window.qrcode(0, "M"); q.addData(text); q.make();
+    return h("img", { src: q.createDataURL(6, 12), alt: "UPI QR code", width: 220, height: 220,
+      style: "width:220px;height:220px;background:#fff;border-radius:10px;image-rendering:pixelated" });
+  }
+
+  VIEWS.pay = (main) => {
+    main.append(h("section.sec", null, h("h1", null, "Join the course · Pay the fee"),
+      h("p.muted", { style: "margin:0" }, "Three easy steps. Your admission is confirmed within 24 hours.")));
+    const mine = S.data.payments || [];
+    if (mine.some((p) => p.status === "pending")) { main.append(admissionCard()); return; }
+    const plans = (P().PLANS || []).filter((p) => p.amount > 0);
+    if (!P().UPI_ID || !plans.length) {
+      main.append(h("div.card", null, h("p", { style: "margin:0" }, "Online fee payment opens soon. Please check again in a few days.")));
+      return;
+    }
+    let plan = plans[0];
+    const qrBox = h("div", { style: "display:flex;flex-direction:column;align-items:center;gap:8px" });
+    const drawQr = () => qrBox.replaceChildren(qrImg(upiLink(plan)),
+      h("div", { style: "font-size:1.6rem;font-family:var(--display)" }, rupees(plan.amount)),
+      h("a.btn.primary", { href: upiLink(plan) }, "Open my UPI app (on phone)"));
+    const planSel = h("div", { style: "display:flex;flex-direction:column;gap:6px" }, plans.map((p, i) =>
+      h("label", { style: "display:flex;gap:8px;align-items:center;cursor:pointer" },
+        h("input", { type: "radio", name: "plan", checked: i === 0, onchange: () => { plan = p; drawQr(); } }),
+        h("span", null, h("b", null, p.name), " — " + rupees(p.amount), p.note ? h("span.small.muted", null, " · " + p.note) : null))));
+    const copyBtn = h("button.btn.sm", { type: "button", onclick: async (e) => {
+      try { await navigator.clipboard.writeText(P().UPI_ID); e.target.textContent = "Copied ✓"; } catch (err) { alert(P().UPI_ID); }
+    } }, "Copy");
+    main.append(h("div.card", null,
+      h("h2", null, "1. Choose"), h("div", { style: "margin-top:8px" }, planSel)));
+    main.append(h("div.card", null, h("h2", null, "2. Pay by UPI"),
+      h("p.small.muted", null, "Scan the QR with any UPI app (PhonePe, Google Pay, Paytm, BHIM), or pay to the UPI ID."),
+      qrBox,
+      h("p", { style: "text-align:center;margin:10px 0 0" }, "UPI ID: ", h("b.pw", null, P().UPI_ID), " ", copyBtn,
+        h("br"), h("span.small.muted", null, "Name shown: " + (P().PAYEE_NAME || "")))));
+    drawQr();
+
+    // 3. Send details
+    const name = h("input.input", { required: true, autocomplete: "name", value: S.me.full_name || "" });
+    const phone = h("input.input", { type: "tel", autocomplete: "tel", inputmode: "tel", placeholder: "WhatsApp number", value: S.me.phone || "" });
+    const utr = h("input.input", { required: true, inputmode: "numeric", placeholder: "12-digit UTR / UPI Ref. No.", minlength: 10, maxlength: 22 });
+    const day = h("input.input", { type: "date", value: new Date().toISOString().slice(0, 10) });
+    const shot = h("input.input", { type: "file", accept: "image/*,application/pdf" });
+    const btn = h("button.btn.primary", { type: "submit" }, "Send payment details");
+    const out = h("div", { role: "status" });
+    main.append(h("form.card", { onsubmit: async (e) => {
+      e.preventDefault(); btn.disabled = true;
+      out.replaceChildren(h("p.small.muted", null, "Sending…"));
+      try {
+        let path = null;
+        const f = shot.files[0];
+        if (f) {
+          if (f.size > 5 * 1048576) throw new Error("The screenshot is over 5 MB. Please send a smaller picture.");
+          path = await Api.uploadShot(f);
+        }
+        const r = await Api.submitPayment({ full_name: name.value.trim(), phone: phone.value.trim(), plan: plan.name, amount: plan.amount,
+          utr: utr.value.trim(), paid_on: day.value, screenshot_path: path });
+        S.data.payments = [r.payment, ...(S.data.payments || [])];
+        main.replaceChildren(h("section.sec", null, h("div.card", { style: "border-color:var(--leaf);text-align:center;padding:28px 16px" },
+          h("div", { style: "font-size:2.4rem" }, "🙏"),
+          h("h1", null, "Thank you, " + name.value.trim().split(" ")[0] + "!"),
+          h("p", null, `We received your payment details: ${rupees(plan.amount)}, UTR ${r.payment.utr}.`),
+          h("p", null, h("b", null, "Your admission will be confirmed within 24 hours.")),
+          h("p.small.muted", null, r.emailed ? "We have also sent this to " + S.me.email + ". You will get another email when it is confirmed."
+            : "You will get an email at " + S.me.email + " when it is confirmed."),
+          h("a.btn", { href: "#home" }, "Back to home"))));
+        window.scrollTo(0, 0);
+      } catch (err) { out.replaceChildren(h("p.msg.bad", null, err.message)); }
+      finally { btn.disabled = false; }
+    } }, h("h2", null, "3. Send us the payment details"),
+      h("p.small.muted", null, "After paying, find the UTR / UPI Ref. No. in your UPI app (open the payment in history). It is usually 12 digits."),
+      h("div.form", { style: "margin-top:10px" },
+        h("label", null, "Full name", name), h("label", null, "Mobile (WhatsApp)", phone),
+        h("label", null, "UTR / UPI Ref. No.", utr), h("label", null, "Paid on", day),
+        h("label", null, "Screenshot (optional)", shot), btn), out));
+  };
+
+  VIEWS.payments = (main) => {
+    const all = S.data.payments || [];
+    const box = h("div");
+    let tab = "pending";
+    main.append(h("section.sec", null, h("h1", null, "Payments"),
+      h("p.muted", { style: "margin:0" }, "Only you see this page. Match each UTR and amount with your bank app, then approve. The student gets an email at once.")));
+    const tabs = h("div.controls");
+    main.append(tabs, box);
+    const draw = () => {
+      tabs.replaceChildren(...["pending", "approved", "rejected"].map((t) => h("button.btn.sm", { class: t === tab ? "primary" : "", onclick: () => { tab = t; draw(); } },
+        `${t === "pending" ? "Waiting" : t === "approved" ? "Approved" : "Rejected"} (${all.filter((p) => p.status === t).length})`)),
+        h("span.count", null, "Total approved: " + rupees(all.filter((p) => p.status === "approved").reduce((a, p) => a + p.amount, 0))));
+      const rows = all.filter((p) => p.status === tab);
+      if (!rows.length) { box.replaceChildren(h("p.muted", null, tab === "pending" ? "Nothing waiting. 🎉" : "None.")); return; }
+      box.replaceChildren(h("div.grid.wide", null, rows.map((p) => {
+        const note = h("input.input", { placeholder: "Note to student (optional)", style: "width:100%" });
+        const res = h("div");
+        const act = async (decision) => {
+          if (decision === "rejected" && !note.value.trim() && !confirm("Reject without a reason? (The student will be asked to check the UTR.)")) return;
+          if (decision === "approved" && !confirm(`Approve ${rupees(p.amount)} from ${p.full_name}? Their handouts will open and they get an email.`)) return;
+          res.replaceChildren(h("p.small.muted", null, "Saving…"));
+          try {
+            const r = await Api.decidePayment(p.id, decision, note.value.trim());
+            Object.assign(p, r.payment || { status: decision });
+            draw();
+          } catch (e) { res.replaceChildren(h("p.msg.bad", null, e.message)); }
+        };
+        return h("div.card", null,
+          h("div", { style: "display:flex;justify-content:space-between;gap:8px;align-items:start" },
+            h("div", null, h("b", null, p.full_name), h("div.small.muted", null, p.email), p.phone ? h("div.small.muted", null, p.phone) : null),
+            payChip(p.status)),
+          h("div", { style: "font-size:1.5rem;font-family:var(--display);margin-top:6px" }, rupees(p.amount)),
+          h("div.small", null, p.plan),
+          h("div", { style: "margin-top:6px" }, "UTR: ", h("b.pw", null, p.utr)),
+          h("div.small.muted", null, `Paid on ${fmtDate(p.paid_on)} · sent ${fmtDate(p.created_at)}`),
+          p.screenshot_path ? h("button.btn.sm", { style: "margin-top:6px", onclick: async () => {
+            const win = window.open("about:blank", "_blank");
+            try { const u = await Api.shotUrl(p.screenshot_path); if (win) win.location.replace(u); } catch (e) { if (win) win.close(); alert(e.message); }
+          } }, "See screenshot") : h("div.small.muted", null, "No screenshot"),
+          p.admin_note ? h("div.small", { style: "margin-top:6px" }, "Note: " + p.admin_note) : null,
+          p.status === "pending" ? h("div", { style: "display:flex;flex-direction:column;gap:6px;margin-top:10px" }, note,
+            h("div", { style: "display:flex;gap:8px" },
+              h("button.btn.primary", { onclick: () => act("approved") }, "✓ Approve"),
+              h("button.btn.danger", { onclick: () => act("rejected") }, "✗ Reject"))) : null,
+          res);
+      })));
+    };
+    draw();
+  };
+
   // ---------------- Account ----------------
   VIEWS.account = (main) => {
     const pw1 = h("input.input", { type: "password", autocomplete: "new-password", minlength: 8, required: true });
@@ -560,6 +785,9 @@
       h("div.card", null,
         h("p", { style: "margin:0" }, h("b", null, S.me.full_name), h("br"), h("span.muted", null, S.me.email)),
         h("p.small.muted", null, `Role: ${S.me.role}${S.me.teacher_code ? " (" + S.me.teacher_code + ")" : ""}${S.me.roll_no ? " · Roll no. " + S.me.roll_no : ""}`)),
+      ["student", "applicant"].includes(S.me.role) ? h("p.small.muted", { style: "margin:0" },
+        "You log in with a code sent to your email, so a password is not needed. You may set one below if you like.") : null,
+      S.me.role === "applicant" ? admissionCard() : null,
       h("form.card.form", { onsubmit: async (e) => {
         e.preventDefault();
         if (pw1.value !== pw2.value) { out.className = "msg bad"; out.textContent = "The two passwords are not the same."; return; }

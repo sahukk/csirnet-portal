@@ -70,7 +70,28 @@
     },
     async resetPassword() { return "Seed-5678-Rain (sample)"; },
     async setActive(id, active) { const p = demo.profiles.find((x) => x.id === id); if (p) p.active = active; },
+    async sendCode() { return true; },
+    async verifyCode() { demoMe = demo.profiles.find((p) => p.role === "applicant") || null; return demoMe; },
+    async loadPayments() {
+      if (!demoMe) return [];
+      return demoMe.role === "admin" ? demo.payments.slice() : demo.payments.filter((p) => p.user_id === demoMe.id);
+    },
+    async uploadShot() { return null; },
+    async shotUrl() { throw new Error("Screenshots open after Supabase is connected."); },
+    async submitPayment(p) {
+      const row = { id: "pay" + Date.now(), user_id: demoMe.id, email: demoMe.email, status: "pending", created_at: new Date().toISOString(), ...p };
+      demo.payments.unshift(row); return { payment: row, emailed: false };
+    },
+    async decidePayment(id, decision, note) {
+      const p = demo.payments.find((x) => x.id === id);
+      if (p) Object.assign(p, { status: decision, admin_note: note || null, decided_at: new Date().toISOString() });
+      return { payment: p, emailed: false };
+    },
   };
+  demo.profiles.push({ id: "demo-a1", full_name: "New Applicant (sample)", email: "new@example.com", role: "applicant", active: true });
+  demo.payments = [{ id: "pay-demo", user_id: "demo-a1", full_name: "New Applicant (sample)", email: "new@example.com", phone: "98xxxxxx10",
+    plan: "Full course", amount: 1000, utr: "432112345678", paid_on: new Date().toISOString().slice(0, 10), status: "pending",
+    created_at: new Date().toISOString() }];
 
   // ---------------- Live mode (Supabase) ----------------
   let sb = null;
@@ -155,6 +176,44 @@
     async createPeople(people) { return (await this.adminCall({ action: "create", people })).results; },
     async resetPassword(id) { return (await this.adminCall({ action: "reset_password", id })).password; },
     async setActive(id, active) { await this.adminCall({ action: "set_active", id, active }); },
+
+    // Email code login (joins a new person as "applicant" if the email is new).
+    async sendCode(email, full_name) {
+      const { error } = await this.client().auth.signInWithOtp({
+        email, options: { shouldCreateUser: true, data: full_name ? { full_name } : undefined },
+      });
+      fail(error); return true;
+    },
+    async verifyCode(email, token) {
+      const { error } = await this.client().auth.verifyOtp({ email, token, type: "email" });
+      fail(error); return this.session();
+    },
+
+    // Payments
+    async loadPayments() {
+      const { data, error } = await sb.from("payments").select("*").order("created_at", { ascending: false }); fail(error); return data || [];
+    },
+    async uploadShot(file) {
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "jpg";
+      const path = `${me.id}/${Date.now()}.${ext}`;
+      const up = await sb.storage.from("payments").upload(path, file, { contentType: file.type || "image/jpeg", upsert: false });
+      fail(up.error); return path;
+    },
+    async shotUrl(path) {
+      const { data, error } = await sb.storage.from("payments").createSignedUrl(path, 600); fail(error); return data.signedUrl;
+    },
+    async payCall(body) {
+      const { data, error } = await sb.functions.invoke("payments", { body });
+      if (error) {
+        let msg = error.message;
+        try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (e) {}
+        throw new Error(msg);
+      }
+      if (data && data.error) throw new Error(data.error);
+      return data;
+    },
+    async submitPayment(p) { return this.payCall({ action: "submit", ...p }); },
+    async decidePayment(id, decision, note) { return this.payCall({ action: "decide", id, decision, note }); },
   };
 
   window.Api = LIVE ? Live : Demo;

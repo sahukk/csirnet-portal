@@ -25,7 +25,15 @@ With empty values in `js/config.js` the site runs on sample data: open index.htm
 6. GitHub Pages; DNS: CNAME `csirnet` → the GitHub Pages host.
 7. Upload the PDFs from the Handouts page (admin).
 
+## Step 2: email-code login + UPI fee (added 27 Nov 2026)
+- `supabase/payments.sql` (run once): role "applicant", auto profile for new sign-ups, table `payments`, private bucket "payments" for screenshots.
+- `supabase/functions/payments/index.ts`: submit (student) and approve/reject (admin) + emails (Resend: secrets RESEND_API_KEY, MAIL_FROM).
+- Supabase Auth: sign-up ON (new people become applicants only); Email template "Magic Link" must show `{{ .Token }}`; custom SMTP (Resend) so codes are not limited to a few per hour.
+- `js/config.js` → PAYMENT: UPI ID, payee name, fee plans.
+- Flow: student joins with email code → pays by UPI QR → sends UTR (+ screenshot) → gets "thank you, confirmed within 24 hours" email → admin approves on Payments page → becomes student, handouts open, gets "admission confirmed" email.
+
 ## Access rules (summary)
+- Applicants (joined, not paid): course plan, calendar, syllabus; their own payments. No handouts.
 - Students: sections, classes, calendar, syllabus; files marked "students". Never answer keys, tasks, workbook or other people.
 - Teachers: everything students see + answer keys, tasks (tick), workbook; may change status/notes of their own classes only.
 - Admin: everything; adds people; uploads files.
