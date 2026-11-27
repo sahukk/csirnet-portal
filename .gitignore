@@ -1,0 +1,5 @@
+.env
+private/
+.DS_Store
+supabase/seed.sql
+js/demo-data.js

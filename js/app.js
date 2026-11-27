@@ -1,0 +1,582 @@
+// csirnet.ankurx.in — portal pages. Plain JavaScript; every value is shown with textContent (never as HTML).
+(function () {
+  const STATUSES = ["Not started", "Drafted", "Teacher review", "Final", "Handed out", "Taught"];
+  const READY = ["Final", "Handed out", "Taught"];
+  const STATUS_COLOR = {
+    "Not started": "var(--line)", Drafted: "var(--turmeric)", "Teacher review": "#8A6FD1",
+    Final: "#5FAF7F", "Handed out": "var(--leaf)", Taught: "#0E5A31",
+  };
+  const KINDS = ["Class handout", "Answer key", "Syllabus", "Reference", "Workbook", "Test", "Other"];
+  const cfg = window.PORTAL_CONFIG || {};
+  const $ = (s, el = document) => el.querySelector(s);
+
+  // h("tag.class", {attrs}, ...children) — children are strings (as text) or nodes.
+  function h(tag, attrs, ...kids) {
+    const [name, ...cls] = tag.split(".");
+    const el = document.createElement(name || "div");
+    if (cls.length) el.className = cls.join(" ");
+    if (attrs) for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "class") el.className += (el.className ? " " : "") + v;
+      else if (k === "value") el.value = v;
+      else el.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+  const fmtDate = (d) => {
+    if (!d) return "—";
+    const x = new Date(String(d).length <= 10 ? d + "T00:00:00" : d);
+    return isNaN(x) ? String(d) : x.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  };
+  const fmtSize = (b) => (b == null ? "" : b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB");
+  const statusChip = (s) => h("span.chip", { class: READY.includes(s) ? "ok" : s === "Not started" ? "" : "warn" }, s || "—");
+  const safeLink = (u) => (typeof u === "string" && /^https:\/\//.test(u) ? u : null);
+
+  // ---------------- State ----------------
+  const S = { me: null, data: {}, filters: { teacher: "", sec: "", status: "", q: "" } };
+  const isAdmin = () => S.me && S.me.role === "admin";
+  const isStaff = () => S.me && (S.me.role === "admin" || S.me.role === "teacher");
+
+  const PAGES = [
+    { id: "home", label: "Home", roles: ["admin", "teacher", "student"] },
+    { id: "classes", label: "Classes", roles: ["admin", "teacher", "student"] },
+    { id: "handouts", label: "Handouts", roles: ["admin", "teacher", "student"] },
+    { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student"] },
+    { id: "teachers", label: "Teachers", roles: ["admin", "teacher"] },
+    { id: "calendar", label: "Calendar", roles: ["admin", "teacher", "student"] },
+    { id: "tasks", label: "Tasks", roles: ["admin", "teacher"] },
+    { id: "workbook", label: "Workbook", roles: ["admin", "teacher"] },
+    { id: "people", label: "People", roles: ["admin"] },
+    { id: "account", label: "My account", roles: ["admin", "teacher", "student"] },
+  ];
+
+  async function loadAll() {
+    const tables = ["sections", "classes", "calendar_phases", "documents", "not_covered"];
+    if (isStaff()) tables.push("tasks", "workbook");
+    const res = await Promise.all(tables.map((t) => Api.load(t).catch((e) => { console.error(t, e); return []; })));
+    tables.forEach((t, i) => (S.data[t] = res[i]));
+    if (!isStaff()) { S.data.tasks = []; S.data.workbook = []; }
+  }
+
+  // ---------------- Shell ----------------
+  function renderShell() {
+    const app = $("#app");
+    app.replaceChildren();
+    if (!Api.live) app.append(h("div.banner", null, h("div", null,
+      h("b", null, "Preview mode. "), "Sample data from the course folder; nothing you change is saved. Real logins start after Supabase is connected.")));
+    const top = h("header.top", null,
+      h("div.top-in", null,
+        h("a.brand", { href: "#home" }, h("img", { src: "assets/ankurx_books_symbol.png", alt: "" }),
+          h("div", null, h("b", null, "CSIR NET · Botany"), h("span", null, "AnkurX Books course portal"))),
+        S.me ? h("div.who", null,
+          h("span", null, S.me.full_name || S.me.email),
+          h("span.role-chip", { class: S.me.role }, S.me.role + (S.me.teacher_code ? " " + S.me.teacher_code : "")),
+          h("button.btn.sm", { onclick: logout }, "Log out")) : null),
+      S.me ? h("nav.nav", { id: "nav" }, PAGES.filter((p) => p.roles.includes(S.me.role)).map((p) =>
+        h("a", { href: "#" + p.id, "data-page": p.id }, p.label))) : null);
+    const main = h("main", { id: "main" });
+    const foot = h("footer", null, h("div", null,
+      h("img", { src: "assets/ankurx_books_logo.png", alt: "AnkurX Books" }),
+      h("span", null, "Sponsored by AnkurX Books · "), h("a", { href: "https://ankurx.in/books/", target: "_blank", rel: "noopener" }, "ankurx.in/books"),
+      h("span", { style: "margin-left:auto" }, cfg.COURSE_NAME || "")));
+    app.append(top, main, foot);
+  }
+
+  function route() {
+    if (!S.me) return;
+    let id = (location.hash || "#home").slice(1).split("/")[0];
+    const page = PAGES.find((p) => p.id === id && p.roles.includes(S.me.role)) || PAGES[0];
+    if (S.me.must_change_password && Api.live) id = "account"; else id = page.id;
+    document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === id));
+    const main = $("#main");
+    main.replaceChildren();
+    const fn = VIEWS[id];
+    try { fn(main); } catch (e) { console.error(e); main.append(h("p.msg.bad", null, "Something went wrong on this page: " + e.message)); }
+    window.scrollTo(0, 0);
+  }
+
+  async function logout() { await Api.signOut(); S.me = null; S.data = {}; location.hash = ""; start(); }
+
+  // ---------------- Login ----------------
+  function renderLogin(message) {
+    const app = $("#app");
+    app.replaceChildren();
+    if (!Api.live) app.append(h("div.banner", null, h("div", null, h("b", null, "Preview mode. "), "Choose a role to look around. Nothing is saved.")));
+    const box = h("div.login");
+    const card = h("div.card");
+    card.append(h("img.logo", { src: "assets/ankurx_books_logo.png", alt: "AnkurX Books" }),
+      h("h1", { style: "text-align:center" }, "CSIR NET course portal"),
+      h("p.muted.small", { style: "text-align:center;margin:0" }, cfg.COURSE_NAME || ""));
+    if (message) card.append(h("p.msg.bad", null, message));
+    if (Api.live) {
+      const email = h("input.input", { type: "email", autocomplete: "username", required: true });
+      const pw = h("input.input", { type: "password", autocomplete: "current-password", required: true });
+      const btn = h("button.btn.primary", { type: "submit" }, "Log in");
+      const out = h("p.small", { role: "status" });
+      const form = h("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
+        e.preventDefault(); btn.disabled = true; out.textContent = "Checking…"; out.className = "small";
+        try {
+          const me = await Api.signIn(email.value.trim(), pw.value);
+          if (!me) throw new Error("This account is not set up yet. Please contact the admin.");
+          if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
+          S.me = me; await enter();
+        } catch (err) {
+          out.className = "msg bad"; out.textContent = /invalid/i.test(err.message) ? "Email or password is wrong." : err.message;
+        } finally { btn.disabled = false; }
+      } }, h("label", null, "Email", email), h("label", null, "Password", pw), btn, out);
+      card.append(form, h("p.muted.small", { style: "margin:0" }, "No account? Accounts are made by the course admin. Forgot your password? Ask the admin to reset it."));
+    } else {
+      card.append(h("div.demo-roles", null,
+        ["admin", "teacher", "student"].map((r) => h("button.btn", { class: r === "admin" ? "primary" : "", onclick: async () => {
+          S.me = await Api.signIn(r); await enter();
+        } }, "Look around as " + r))));
+    }
+    box.append(card);
+    app.append(box);
+  }
+
+  async function enter() {
+    renderShell();
+    $("#main").append(h("p.muted", null, "Loading…"));
+    await loadAll();
+    route();
+  }
+
+  // ---------------- Views ----------------
+  const VIEWS = {};
+
+  VIEWS.home = (main) => {
+    const C = S.data.classes || [];
+    const docs = S.data.documents || [];
+    const today = new Date().toISOString().slice(0, 10);
+    const first = C.map((c) => c.week_of).filter(Boolean).sort()[0];
+    const head = h("section.sec", null,
+      h("h1", null, "Welcome, " + (S.me.full_name || "").split(" ").slice(0, 3).join(" ")),
+      h("p.muted", { style: "margin:0" }, S.me.role === "student"
+        ? "Your class handouts and syllabus are here. Download a handout before each class."
+        : "The whole course at a glance: classes, handouts, teachers and tasks."));
+    main.append(head);
+
+    const tiles = h("div.grid");
+    const handouts = docs.filter((d) => d.kind === "Class handout");
+    if (isStaff()) {
+      const drafted = C.filter((c) => c.status !== "Not started").length;
+      const ready = C.filter((c) => READY.includes(c.status)).length;
+      const taught = C.filter((c) => c.status === "Taught").length;
+      const open = (S.data.tasks || []).filter((t) => !t.done).length;
+      tiles.append(
+        tile("Classes planned", C.length, "C01–C" + String(C.length).padStart(2, "0")),
+        tile("Handouts started", drafted, "drafted or further"),
+        tile("Handouts ready", ready, "final, handed out or taught"),
+        tile("Classes taught", taught, ""),
+        tile("Open tasks", open, h("a", { href: "#tasks" }, "see tasks")),
+        tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
+    } else {
+      tiles.append(
+        tile("Handouts available", handouts.length, h("a", { href: "#handouts" }, "open handouts")),
+        tile("Classes in the course", C.length, "27 sections"),
+        tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
+    }
+    main.append(tiles);
+
+    if (isStaff()) {
+      main.append(h("section.sec", null, h("h2", null, "Handout progress"), progressBar(C), legend()));
+    }
+
+    const upcoming = C.filter((c) => c.week_of && c.week_of >= today).sort((a, b) => (a.week_of + a.code).localeCompare(b.week_of + b.code)).slice(0, 6);
+    main.append(h("section.sec", null, h("h2", null, "Coming up"),
+      upcoming.length ? classTable(upcoming, false) : h("p.muted", null, "No dated classes ahead.")));
+
+    const recent = docs.slice().sort((a, b) => String(b.uploaded_at || "").localeCompare(String(a.uploaded_at || ""))).slice(0, 5);
+    main.append(h("section.sec", null, h("div.sec-head", null, h("h2", null, "Latest files"), h("a", { href: "#handouts", class: "small" }, "all files →")),
+      recent.length ? h("div.card", null, h("div.files", null, recent.map(fileRow))) : h("p.muted", null, "No files yet.")));
+  };
+
+  function tile(label, num, note) {
+    return h("div.card.tile", null, h("div.label", null, label), h("div.num", null, String(num)), h("div.note", null, note || ""));
+  }
+  function progressBar(C) {
+    const n = C.length || 1;
+    return h("div.card", null, h("div.bar", { style: "height:16px", role: "img", "aria-label": "Handout status of all classes" },
+      STATUSES.map((s) => {
+        const k = C.filter((c) => c.status === s).length;
+        return k ? h("i", { style: `width:${(100 * k) / n}%;background:${STATUS_COLOR[s]}`, title: `${s}: ${k}` }) : null;
+      })));
+  }
+  function legend() {
+    const C = S.data.classes || [];
+    return h("div.legend", null, STATUSES.map((s) => h("span", null, h("i", { style: "background:" + STATUS_COLOR[s] }), `${s} ${C.filter((c) => c.status === s).length}`)));
+  }
+
+  function canEditClass(c) {
+    return isAdmin() || (S.me.role === "teacher" && S.me.teacher_code && c.teacher === S.me.teacher_code);
+  }
+  function docFor(code, kind) { return (S.data.documents || []).find((d) => d.class_code === code && d.kind === kind); }
+
+  function classTable(rows, editable) {
+    const secTitle = Object.fromEntries((S.data.sections || []).map((s) => [s.sec, s.title]));
+    const tb = h("tbody");
+    for (const c of rows) {
+      let statusCell;
+      if (editable && canEditClass(c)) {
+        const sel = h("select.input", { "aria-label": "Status of " + c.code, onchange: async () => {
+          sel.disabled = true;
+          try { const r = await Api.updateClass(c.code, { status: sel.value }); Object.assign(c, r || { status: sel.value }); }
+          catch (e) { alert("Not saved: " + e.message); sel.value = c.status; }
+          finally { sel.disabled = false; }
+        } }, STATUSES.map((s) => h("option", { value: s, selected: s === c.status }, s)));
+        statusCell = sel;
+      } else statusCell = statusChip(c.status);
+      const hd = docFor(c.code, "Class handout");
+      const key = isStaff() ? docFor(c.code, "Answer key") : null;
+      tb.append(h("tr", null,
+        h("td.num", null, h("b", null, c.code)),
+        h("td.num", null, fmtDate(c.week_of)),
+        h("td", null, h("div", null, c.topic), h("div.small.muted", null, `S${c.sec} · ${secTitle[c.sec] || ""}${c.csir ? " · CSIR " + c.csir : ""}`)),
+        h("td.num", null, c.teacher || "—"),
+        h("td", null, statusCell),
+        h("td", null, hd ? h("button.btn.sm", { onclick: () => openFile(hd) }, "Handout") : h("span.muted.small", null, "—"),
+          key ? h("button.btn.sm", { style: "margin-left:4px", onclick: () => openFile(key) }, "Key") : null)));
+    }
+    return h("div.tablewrap", null, h("table", null,
+      h("thead", null, h("tr", null, ["Class", "Week of", "Topic", "Teacher", "Status", "Files"].map((x) => h("th", null, x)))), tb));
+  }
+
+  VIEWS.classes = (main) => {
+    const C = S.data.classes || [];
+    const f = S.filters;
+    const secs = S.data.sections || [];
+    const list = h("div");
+    const count = h("span.count");
+    const draw = () => {
+      const q = f.q.toLowerCase();
+      const rows = C.filter((c) => (!f.teacher || c.teacher === f.teacher) && (!f.sec || String(c.sec) === f.sec) &&
+        (!f.status || c.status === f.status) && (!q || (c.code + " " + c.topic + " " + (c.csir || "")).toLowerCase().includes(q)));
+      count.textContent = `${rows.length} of ${C.length} classes`;
+      list.replaceChildren(rows.length ? classTable(rows, true) : h("p.muted", null, "No class matches these filters."));
+    };
+    const sel = (label, key, opts) => h("select.input", { "aria-label": label, onchange: (e) => { f[key] = e.target.value; draw(); } },
+      h("option", { value: "" }, label), opts.map(([v, t]) => h("option", { value: v, selected: f[key] === v }, t)));
+    main.append(h("section.sec", null,
+      h("h1", null, "Classes"),
+      h("p.muted", { style: "margin:0" }, isAdmin() ? "All 93 classes. Change a status in the list; it is saved at once."
+        : S.me.role === "teacher" ? `You can change the status of your own classes (${S.me.teacher_code || "no teacher code yet"}).`
+        : "The order of classes and the week each is planned for."),
+      h("div.controls", null,
+        sel("All teachers", "teacher", ["T1", "T2", "T3"].map((t) => [t, t])),
+        sel("All sections", "sec", secs.map((s) => [String(s.sec), `S${s.sec} ${s.title}`])),
+        sel("Any status", "status", STATUSES.map((s) => [s, s])),
+        h("input.input", { type: "search", placeholder: "Search topic or code", value: f.q, oninput: (e) => { f.q = e.target.value; draw(); } }),
+        count),
+      list));
+    draw();
+  };
+
+  VIEWS.teachers = (main) => {
+    const C = S.data.classes || [];
+    const secs = S.data.sections || [];
+    main.append(h("section.sec", null, h("h1", null, "Teachers"),
+      h("p.muted", { style: "margin:0" }, "Class load and handout progress for T1, T2 and T3. The real names will be matched to codes once decided.")));
+    const grid = h("div.grid.wide");
+    for (const t of ["T1", "T2", "T3"]) {
+      const mine = C.filter((c) => c.teacher === t);
+      const ready = mine.filter((c) => READY.includes(c.status)).length;
+      const started = mine.filter((c) => c.status !== "Not started").length;
+      const mySecs = secs.filter((s) => s.teacher === t);
+      grid.append(h("div.card", null,
+        h("h2", null, t), h("p.small.muted", { style: "margin:2px 0 10px" }, `${mine.length} classes · ${mySecs.length} sections`),
+        progressBar(mine),
+        h("p.small", null, `${started} handouts started, ${ready} ready`),
+        h("ul.small", { style: "margin:6px 0 0;padding-left:18px" }, mySecs.map((s) => h("li", null, `S${s.sec} ${s.title} (${s.class_range})`)))));
+    }
+    main.append(grid, legend());
+  };
+
+  VIEWS.calendar = (main) => {
+    const P = S.data.calendar_phases || [];
+    const C = S.data.classes || [];
+    main.append(h("section.sec", null, h("h1", null, "Calendar"),
+      h("div.card", null, P.length ? P.map((p) => h("div.phase", null,
+        h("div", null, h("b", null, p.phase), h("div.small.muted", null, `${fmtDate(p.from_date)} – ${fmtDate(p.to_date)}`)),
+        h("div.small", null, p.what || ""))) : h("p.muted", null, "No calendar yet."))));
+    const weeks = {};
+    for (const c of C) if (c.week_of) (weeks[c.week_of] = weeks[c.week_of] || []).push(c);
+    const keys = Object.keys(weeks).sort();
+    main.append(h("section.sec", null, h("h2", null, "Week by week"),
+      h("div.tablewrap", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Week of"), h("th", null, "Classes"))),
+        h("tbody", null, keys.map((k) => h("tr", null, h("td.num", null, fmtDate(k)),
+          h("td", null, weeks[k].map((c) => h("div", null, h("b", null, c.code + " "), c.topic, h("span.muted.small", null, " · " + (c.teacher || ""))))))))))));
+  };
+
+  VIEWS.tasks = (main) => {
+    const T = S.data.tasks || [];
+    const list = h("div");
+    const draw = () => {
+      const open = T.filter((t) => !t.done), done = T.filter((t) => t.done);
+      const row = (t) => {
+        const cb = h("input", { type: "checkbox", checked: t.done, "aria-label": "Done: " + t.title, onchange: async () => {
+          cb.disabled = true;
+          try { const r = await Api.setTask(t.id, { done: cb.checked }); Object.assign(t, r || { done: cb.checked }); draw(); }
+          catch (e) { alert("Not saved: " + e.message); cb.checked = t.done; cb.disabled = false; }
+        } });
+        return h("tr", null, h("td", null, cb), h("td", null, h("div", { style: t.done ? "text-decoration:line-through;opacity:.7" : "" }, t.title)),
+          h("td.small", null, t.owner || ""), h("td.num.small", null, fmtDate(t.added_at)),
+          isAdmin() ? h("td", null, h("button.btn.sm.danger", { onclick: async () => {
+            if (!confirm("Delete this task?")) return;
+            try { await Api.deleteTask(t.id); S.data.tasks = S.data.tasks.filter((x) => x.id !== t.id); route(); } catch (e) { alert(e.message); }
+          } }, "Delete")) : null);
+      };
+      const table = (rows) => h("div.tablewrap", null, h("table", null,
+        h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Task"), h("th", null, "Who"), h("th", null, "Added"), isAdmin() ? h("th", null, "") : null)),
+        h("tbody", null, rows.map(row))));
+      list.replaceChildren(h("h2", null, `Open (${open.length})`), open.length ? table(open) : h("p.muted", null, "Nothing open."),
+        h("h2", { style: "margin-top:12px" }, `Done (${done.length})`), done.length ? table(done) : h("p.muted", null, "None yet."));
+    };
+    main.append(h("section.sec", null, h("h1", null, "Decisions and tasks"),
+      h("p.muted", { style: "margin:0" }, "Tick a task when it is done."), list));
+    if (isAdmin()) {
+      const title = h("input.input", { placeholder: "New task", required: true });
+      const owner = h("input.input", { placeholder: "Who (e.g. All three)", value: "All three" });
+      main.append(h("form.card.form", { onsubmit: async (e) => {
+        e.preventDefault();
+        try { const t = await Api.addTask(title.value.trim(), owner.value.trim()); S.data.tasks.push(t); title.value = ""; draw(); }
+        catch (err) { alert(err.message); }
+      } }, h("label", null, "Task", title), h("label", null, "Who", owner), h("button.btn.primary", { type: "submit" }, "Add task")));
+    }
+    draw();
+  };
+
+  VIEWS.workbook = (main) => {
+    const W = S.data.workbook || [];
+    main.append(h("section.sec", null, h("h1", null, "PYQ Workbook"),
+      h("p.muted", { style: "margin:0" }, "One chapter per course section, built from genuine previous-year questions."),
+      h("div.tablewrap", null, h("table", null, h("thead", null, h("tr", null, ["Ch", "Section", "CSIR units", "PYQ source", "Status"].map((x) => h("th", null, x)))),
+        h("tbody", null, W.map((w) => h("tr", null, h("td.num", null, w.ch), h("td", null, w.title), h("td.small", null, w.csir || ""),
+          h("td.small", null, w.pyq_source || ""), h("td", null, statusChip(w.status)))))))));
+  };
+
+  // ---------------- Files ----------------
+  async function openFile(doc) {
+    const win = window.open("about:blank", "_blank");
+    try {
+      const url = await Api.fileUrl(doc);
+      if (win) win.location = url; else location.href = url;
+    } catch (e) { if (win) win.close(); alert(e.message); }
+  }
+  function fileRow(d) {
+    const isKey = d.kind === "Answer key";
+    return h("div.file", { class: isKey ? "key" : "" },
+      h("div.ico", { "aria-hidden": "true" }, "PDF"),
+      h("div.meta", null, h("b", null, d.title),
+        h("span.small.muted", null, [d.kind, d.class_code, d.status, fmtSize(d.size_bytes), isKey ? "teachers only" : null].filter(Boolean).join(" · "))),
+      h("button.btn.sm.primary", { onclick: () => openFile(d) }, "Open / download"),
+      isAdmin() && Api.live ? h("button.btn.sm.danger", { onclick: async () => {
+        if (!confirm(`Delete "${d.title}"? Students and teachers will no longer see it.`)) return;
+        try { await Api.deleteDoc(d); S.data.documents = S.data.documents.filter((x) => x.id !== d.id); route(); } catch (e) { alert(e.message); }
+      } }, "Delete") : null);
+  }
+
+  VIEWS.handouts = (main) => {
+    const D = S.data.documents || [];
+    const groups = [
+      ["Class handouts", D.filter((d) => d.kind === "Class handout").sort((a, b) => String(a.class_code).localeCompare(String(b.class_code)))],
+      ["Answer keys (teachers only)", isStaff() ? D.filter((d) => d.kind === "Answer key").sort((a, b) => String(a.class_code).localeCompare(String(b.class_code))) : []],
+      ["Syllabus and official documents", D.filter((d) => ["Syllabus", "Reference"].includes(d.kind))],
+      ["Workbook and tests", D.filter((d) => ["Workbook", "Test"].includes(d.kind))],
+      ["Other", D.filter((d) => d.kind === "Other")],
+    ];
+    main.append(h("section.sec", null, h("h1", null, "Handouts and files"),
+      h("p.muted", { style: "margin:0" }, S.me.role === "student" ? "Open a file to read it, or save it to your phone." :
+        "Students see class handouts, syllabus and official files. Answer keys are only for teachers.")));
+    if (isAdmin()) main.append(uploadForm());
+    for (const [name, rows] of groups) {
+      if (!rows.length && !(name.startsWith("Class") || (name.startsWith("Answer") && isStaff()))) continue;
+      main.append(h("section.sec", null, h("h2", null, `${name} (${rows.length})`),
+        rows.length ? h("div.card", null, h("div.files", null, rows.map(fileRow))) : h("p.muted", null, "None yet.")));
+    }
+  }
+
+  function uploadForm() {
+    const file = h("input.input", { type: "file", accept: "application/pdf,.pdf", required: true });
+    const title = h("input.input", { placeholder: "e.g. C43 C3, C4 and CAM", required: true });
+    const kind = h("select.input", null, KINDS.map((k) => h("option", { value: k }, k)));
+    const code = h("select.input", null, h("option", { value: "" }, "— none —"), (S.data.classes || []).map((c) => h("option", { value: c.code }, `${c.code} ${c.topic.slice(0, 40)}`)));
+    const status = h("select.input", null, ["Draft", "Final", "Handed out"].map((s) => h("option", { value: s }, s)));
+    const aud = h("select.input", null, h("option", { value: "students" }, "Students and teachers"), h("option", { value: "teachers" }, "Teachers only"));
+    kind.addEventListener("change", () => { if (kind.value === "Answer key") aud.value = "teachers"; aud.disabled = kind.value === "Answer key"; });
+    file.addEventListener("change", () => {
+      const f = file.files[0]; if (!f || title.value) return;
+      const m = f.name.match(/^(C\d{2})/i);
+      if (m) code.value = m[1].toUpperCase();
+      if (/answer/i.test(f.name)) { kind.value = "Answer key"; kind.dispatchEvent(new Event("change")); }
+      title.value = f.name.replace(/\.pdf$/i, "").replace(/_/g, " ");
+    });
+    const btn = h("button.btn.primary", { type: "submit" }, "Upload");
+    const out = h("div");
+    const form = h("form.card", { onsubmit: async (e) => {
+      e.preventDefault();
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > 50 * 1048576) { out.replaceChildren(h("p.msg.bad", null, "This file is over 50 MB. Please compress it first.")); return; }
+      btn.disabled = true; out.replaceChildren(h("p.small.muted", null, "Uploading…"));
+      try {
+        const row = await Api.uploadDoc(f, { title: title.value.trim(), kind: kind.value, class_code: code.value || null,
+          audience: kind.value === "Answer key" ? "teachers" : aud.value, status: status.value });
+        S.data.documents.unshift(row); route();
+      } catch (err) { out.replaceChildren(h("p.msg.bad", null, "Not uploaded: " + err.message)); }
+      finally { btn.disabled = false; }
+    } },
+      h("h2", null, "Upload a file"),
+      h("div.form", { style: "margin-top:10px" },
+        h("label", null, "PDF file", file), h("label", null, "Title", title), h("label", null, "Kind", kind),
+        h("label", null, "Class", code), h("label", null, "Status", status), h("label", null, "Who can see it", aud), btn),
+      out);
+    return form;
+  }
+
+  VIEWS.syllabus = (main) => {
+    const secs = S.data.sections || [];
+    const D = (S.data.documents || []).filter((d) => ["Syllabus", "Reference"].includes(d.kind));
+    main.append(h("section.sec", null, h("h1", null, "Syllabus"),
+      h("p.muted", { style: "margin:0" }, "Our Botany-track course: 27 sections in teaching order, with the matching CSIR LS-BT units.")));
+    if (D.length) main.append(h("div.card", null, h("div.files", null, D.map(fileRow))));
+    main.append(h("div.tablewrap", null, h("table", null,
+      h("thead", null, h("tr", null, ["Sec", "Section", "CSIR units", "Classes", "Teacher"].map((x) => h("th", null, x)))),
+      h("tbody", null, secs.map((s) => h("tr", null, h("td.num", null, s.sec), h("td", null, s.title), h("td.small", null, s.csir || ""),
+        h("td.num", null, `${s.class_range || ""} (${s.classes || 0})`), h("td.num", null, s.teacher || "")))))));
+    const nc = S.data.not_covered || [];
+    if (nc.length) main.append(h("section.sec", null, h("h2", null, "Not in the Botany course"),
+      h("p.muted.small", { style: "margin:0" }, "Zoology and engineering parts of the CSIR syllabus, left out for now."),
+      h("div.tablewrap", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "CSIR"), h("th", null, "Topic"))),
+        h("tbody", null, nc.map((n) => h("tr", null, h("td.num", null, n.csir), h("td", null, n.topic))))))));
+  };
+
+  // ---------------- People (admin) ----------------
+  VIEWS.people = (main) => {
+    const listBox = h("div", null, h("p.muted", null, "Loading…"));
+    const out = h("div");
+    main.append(h("section.sec", null, h("h1", null, "People"),
+      h("p.muted", { style: "margin:0" }, "Add teachers and students here. Each new person gets a temporary password; send it to them (for example on WhatsApp). They must change it at first login.")));
+
+    const name = h("input.input", { placeholder: "Full name", required: true });
+    const email = h("input.input", { type: "email", placeholder: "name@gmail.com", required: true });
+    const role = h("select.input", null, ["student", "teacher", "admin"].map((r) => h("option", { value: r }, r)));
+    const tcode = h("select.input", { disabled: true }, h("option", { value: "" }, "—"), ["T1", "T2", "T3"].map((t) => h("option", { value: t }, t)));
+    const roll = h("input.input", { placeholder: "Roll no. (students)" });
+    role.addEventListener("change", () => { tcode.disabled = role.value !== "teacher"; roll.disabled = role.value !== "student"; });
+    const addBtn = h("button.btn.primary", { type: "submit" }, "Add person");
+    main.append(h("form.card", { onsubmit: async (e) => {
+      e.preventDefault(); addBtn.disabled = true;
+      await createAndShow([{ full_name: name.value.trim(), email: email.value.trim(), role: role.value,
+        teacher_code: tcode.value || null, roll_no: roll.value.trim() || null }], out);
+      addBtn.disabled = false; name.value = ""; email.value = ""; roll.value = ""; drawList();
+    } }, h("h2", null, "Add one person"),
+      h("div.form", { style: "margin-top:10px" }, h("label", null, "Name", name), h("label", null, "Email", email),
+        h("label", null, "Role", role), h("label", null, "Teacher code", tcode), h("label", null, "Roll no.", roll), addBtn)));
+
+    const bulk = h("textarea.input", { rows: 5, style: "width:100%", placeholder: "One student per line:  Name, email, roll no.\nRiya Kumari, riya@gmail.com, 01\nAman Raj, aman@gmail.com, 02" });
+    const bulkBtn = h("button.btn.primary", { type: "submit" }, "Add all students");
+    main.append(h("form.card", { onsubmit: async (e) => {
+      e.preventDefault();
+      const people = bulk.value.split(/\n+/).map((l) => l.split(",").map((x) => x.trim())).filter((p) => p[0] && p[1])
+        .map(([full_name, em, roll_no]) => ({ full_name, email: em, roll_no: roll_no || null, role: "student" }));
+      if (!people.length) return;
+      bulkBtn.disabled = true; await createAndShow(people, out); bulkBtn.disabled = false; bulk.value = ""; drawList();
+    } }, h("h2", null, "Add many students at once"),
+      h("p.small.muted", null, "Paste from Excel or type: name, email, roll number — one student per line (up to 200)."),
+      bulk, h("div", { style: "margin-top:8px" }, bulkBtn)));
+    main.append(out, h("section.sec", null, h("h2", null, "Everyone"), listBox));
+
+    async function drawList() {
+      let P;
+      try { P = await Api.listPeople(); } catch (e) { listBox.replaceChildren(h("p.msg.bad", null, e.message)); return; }
+      const counts = ["admin", "teacher", "student"].map((r) => `${P.filter((p) => p.role === r).length} ${r}s`).join(" · ");
+      listBox.replaceChildren(h("p.small.muted", null, counts), h("div.tablewrap", null, h("table", null,
+        h("thead", null, h("tr", null, ["Name", "Email", "Role", "Roll / code", "Status", ""].map((x) => h("th", null, x)))),
+        h("tbody", null, P.map((p) => h("tr", null, h("td", null, p.full_name), h("td.small", null, p.email),
+          h("td", null, h("span.role-chip", { class: p.role }, p.role)), h("td.num", null, p.teacher_code || p.roll_no || "—"),
+          h("td", null, p.active ? h("span.chip.ok", null, "active") : h("span.chip.bad", null, "switched off")),
+          h("td", null, p.id === S.me.id ? h("span.small.muted", null, "you") : [
+            h("button.btn.sm", { onclick: async () => {
+              if (!confirm(`Make a new temporary password for ${p.full_name}?`)) return;
+              try { const pw = await Api.resetPassword(p.id); showPasswords([{ full_name: p.full_name, email: p.email, ok: true, password: pw }], out); }
+              catch (e) { alert(e.message); }
+            } }, "New password"), " ",
+            h("button.btn.sm", { class: p.active ? "danger" : "", onclick: async () => {
+              try { await Api.setActive(p.id, !p.active); drawList(); } catch (e) { alert(e.message); }
+            } }, p.active ? "Switch off" : "Switch on")])))))));
+    }
+    drawList();
+  };
+
+  async function createAndShow(people, out) {
+    out.replaceChildren(h("p.small.muted", null, "Adding…"));
+    try { showPasswords(await Api.createPeople(people), out); }
+    catch (e) { out.replaceChildren(h("p.msg.bad", null, e.message)); }
+  }
+  function showPasswords(newResults, out) {
+    // Keep every login made on this visit (newest first), so one reset never hides another.
+    out._all = [...newResults, ...(out._all || []).filter((o) => !newResults.some((n) => n.email === o.email))];
+    const results = out._all;
+    const ok = results.filter((r) => r.ok);
+    const text = ok.map((r) => `${r.full_name || r.email}\nLogin: https://csirnet.ankurx.in\nEmail: ${r.email}\nTemporary password: ${r.password}`).join("\n\n");
+    out.replaceChildren(h("div.card", null,
+      h("h2", null, "Send these logins"),
+      h("p.small.muted", null, "Copy and send each person their details. The password is shown only now."),
+      h("div.tablewrap", null, h("table", null, h("thead", null, h("tr", null, ["Name", "Email", "Temporary password"].map((x) => h("th", null, x)))),
+        h("tbody", null, results.map((r) => h("tr", null, h("td", null, r.full_name || ""), h("td.small", null, r.email),
+          h("td", null, r.ok ? h("span.pw", null, r.password) : h("span.chip.bad", null, r.error || "failed"))))))),
+      ok.length ? h("button.btn.primary", { style: "margin-top:10px", onclick: async (e) => {
+        try { await navigator.clipboard.writeText(text); e.target.textContent = "Copied ✓"; } catch (err) { alert(text); }
+      } }, "Copy all login messages") : null));
+    out.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // ---------------- Account ----------------
+  VIEWS.account = (main) => {
+    const pw1 = h("input.input", { type: "password", autocomplete: "new-password", minlength: 8, required: true });
+    const pw2 = h("input.input", { type: "password", autocomplete: "new-password", minlength: 8, required: true });
+    const out = h("p.small", { role: "status" });
+    const btn = h("button.btn.primary", { type: "submit" }, "Save new password");
+    main.append(h("section.sec", null, h("h1", null, "My account"),
+      S.me.must_change_password && Api.live ? h("p.msg.bad", null, "Please choose your own password before you continue.") : null,
+      h("div.card", null,
+        h("p", { style: "margin:0" }, h("b", null, S.me.full_name), h("br"), h("span.muted", null, S.me.email)),
+        h("p.small.muted", null, `Role: ${S.me.role}${S.me.teacher_code ? " (" + S.me.teacher_code + ")" : ""}${S.me.roll_no ? " · Roll no. " + S.me.roll_no : ""}`)),
+      h("form.card.form", { onsubmit: async (e) => {
+        e.preventDefault();
+        if (pw1.value !== pw2.value) { out.className = "msg bad"; out.textContent = "The two passwords are not the same."; return; }
+        if (pw1.value.length < 8) { out.className = "msg bad"; out.textContent = "Use at least 8 characters."; return; }
+        btn.disabled = true;
+        try {
+          await Api.changePassword(pw1.value); pw1.value = pw2.value = "";
+          out.className = "msg ok"; out.textContent = "Password changed.";
+          if (S.me) { S.me.must_change_password = false; setTimeout(() => { location.hash = "#home"; route(); }, 800); }
+        } catch (err) { out.className = "msg bad"; out.textContent = err.message; }
+        finally { btn.disabled = false; }
+      } }, h("label", null, "New password", pw1), h("label", null, "Type it again", pw2), btn, out)));
+    if (isAdmin()) {
+      const used = (S.data.documents || []).reduce((a, d) => a + (d.size_bytes || 0), 0);
+      const lim = (cfg.STORAGE_LIMIT_MB || 1024) * 1048576;
+      main.append(h("section.sec", null, h("h2", null, "Space used (files)"),
+        h("div.card", null, h("div.bar", null, h("i", { style: `width:${Math.min(100, (100 * used) / lim)}%;background:var(--leaf)` })),
+          h("p.small", null, `${fmtSize(used) || "0 KB"} of ${cfg.STORAGE_LIMIT_MB || 1024} MB (Supabase free plan)`))));
+    }
+  };
+
+  // ---------------- Start ----------------
+  async function start() {
+    renderLogin();
+    let me = null;
+    try { me = await Api.session(); } catch (e) { console.error(e); }
+    if (me && me.inactive) { await Api.signOut(); return renderLogin("This account is switched off. Please contact the admin."); }
+    if (me) { S.me = me; await enter(); }
+  }
+  window.addEventListener("hashchange", route);
+  start();
+})();
