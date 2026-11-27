@@ -180,7 +180,7 @@
     // Email code login (joins a new person as "applicant" if the email is new).
     async sendCode(email, full_name) {
       const { error } = await this.client().auth.signInWithOtp({
-        email, options: { shouldCreateUser: true, data: full_name ? { full_name } : undefined },
+        email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + "/", data: full_name ? { full_name } : undefined },
       });
       fail(error); return true;
     },

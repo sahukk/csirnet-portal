@@ -167,7 +167,7 @@
           out.className = "msg bad"; out.textContent = /expired|invalid/i.test(err.message) ? "This code is wrong or too old. Ask for a new code." : err.message;
         } finally { btn.disabled = false; }
       } },
-        h("p.msg.ok", { style: "margin:0" }, "We sent a code to " + em + ". Check your inbox (and Spam)."),
+        h("p.msg.ok", { style: "margin:0" }, "We sent an email to " + em + ". Type the code from it below, or simply tap the login link in that email. Check Spam too."),
         h("label", null, "Code from the email", code), btn, out,
         h("button.btn.sm", { type: "button", onclick: step1, style: "align-self:flex-start" }, "← Use another email / send again")));
       code.focus();
