@@ -132,3 +132,11 @@ footer div { max-width: 1180px; margin: 0 auto; padding: 14px 16px; display: fle
 footer img { height: 36px; background: #fff; border-radius: 6px; padding: 2px 6px; }
 
 .pw { font-family: ui-monospace, Menlo, monospace; background: var(--ground); padding: 1px 6px; border-radius: 4px; }
+
+/* ---------- Levels ---------- */
+.role-chip.tier-free { background: var(--ground); color: var(--ink2); border: 1px solid var(--line); }
+.role-chip.tier-reserved { background: var(--warn-bg); color: var(--turmeric); }
+.role-chip.tier-full { background: var(--leaf-soft); color: var(--leaf); }
+.file.locked .ico { background: var(--ground); color: var(--ink2); font-size: 1rem; }
+.file.locked .meta b { color: var(--ink2); }
+a.chip { text-decoration: none; color: var(--ink2); }

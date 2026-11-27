@@ -64,6 +64,7 @@ Deno.serve(async (req) => {
       const { error: pe } = await db.from("profiles").upsert({
         id: data.user.id, email, full_name, role, teacher_code,
         roll_no: p.roll_no ? String(p.roll_no) : null, phone: p.phone ? String(p.phone) : null,
+        tier: ["free", "reserved", "full"].includes(p.tier) ? p.tier : "full",
         active: true, must_change_password: true,
       });
       if (pe) { await admin.auth.admin.deleteUser(data.user.id); results.push({ email, ok: false, error: pe.message }); continue; }

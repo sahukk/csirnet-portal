@@ -11,10 +11,15 @@
   const DEMO_PEOPLE = [
     { id: "demo-admin", full_name: "Dr K.K. Sahu", email: "admin@example.com", role: "admin", teacher_code: null, active: true },
     { id: "demo-t1", full_name: "Teacher One (sample)", email: "t1@example.com", role: "teacher", teacher_code: "T1", active: true },
-    { id: "demo-s1", full_name: "Student One (sample)", email: "s1@example.com", role: "student", roll_no: "01", active: true },
+    { id: "demo-s1", full_name: "Student One (sample)", email: "s1@example.com", role: "student", tier: "full", roll_no: "01", active: true },
+    { id: "demo-m1", full_name: "Free Member (sample)", email: "m1@example.com", role: "student", tier: "free", active: true },
   ];
   let demoMe = null;
   const demo = JSON.parse(JSON.stringify(window.DEMO_DATA || {}));
+  const demoRank = (t) => ({ public: 0, free: 1, reserved: 2, full: 3 }[t || "full"] ?? 3);
+  (demo.documents || []).forEach((d) => {
+    if (!d.min_tier) d.min_tier = ["Syllabus", "Reference"].includes(d.kind) || d.class_code === "C01" ? "public" : d.class_code === "C42" ? "free" : "full";
+  });
   demo.profiles = DEMO_PEOPLE.slice();
 
   const Demo = {
@@ -26,7 +31,7 @@
       return demoMe;
     },
     async signIn(role) {
-      demoMe = demo.profiles.find((p) => p.role === role) || null;
+      demoMe = (role === "member" ? demo.profiles.find((p) => p.tier === "free") : demo.profiles.find((p) => p.role === role && p.tier !== "free")) || null;
       try { sessionStorage.setItem("demoUser", demoMe ? demoMe.id : ""); } catch (e) {}
       return demoMe;
     },
@@ -34,10 +39,10 @@
     async changePassword() { return true; },
     async load(table) {
       let rows = (demo[table] || []).slice();
-      if (!demoMe) return [];
-      if (demoMe.role === "student") {
-        if (["tasks", "workbook", "profiles"].includes(table)) return table === "profiles" ? [demoMe] : [];
-        if (table === "documents") rows = rows.filter((d) => d.audience === "students");
+      const staff = demoMe && demoMe.role !== "student";
+      if (!staff) {
+        if (["tasks", "workbook", "profiles"].includes(table)) return table === "profiles" && demoMe ? [demoMe] : [];
+        if (table === "documents") rows = rows.filter((d) => d.audience === "students" && demoRank(d.min_tier) <= demoRank(demoMe ? demoMe.tier : "public"));
       }
       return rows;
     },
@@ -71,12 +76,14 @@
     async resetPassword() { return "Seed-5678-Rain (sample)"; },
     async setActive(id, active) { const p = demo.profiles.find((x) => x.id === id); if (p) p.active = active; },
     async sendCode() { return true; },
-    async verifyCode() { demoMe = demo.profiles.find((p) => p.role === "applicant") || null; return demoMe; },
+    async verifyCode() { demoMe = demo.profiles.find((p) => p.tier === "free") || null; return demoMe; },
     async loadPayments() {
       if (!demoMe) return [];
       return demoMe.role === "admin" ? demo.payments.slice() : demo.payments.filter((p) => p.user_id === demoMe.id);
     },
     async uploadShot() { return null; },
+    async catalog() { return (demo.documents || []).filter((d) => d.audience === "students" && d.kind !== "Answer key"); },
+    async setTier(id, tier) { const p = demo.profiles.find((x) => x.id === id); if (p) p.tier = tier; },
     async shotUrl() { throw new Error("Screenshots open after Supabase is connected."); },
     async submitPayment(p) {
       const row = { id: "pay" + Date.now(), user_id: demoMe.id, email: demoMe.email, status: "pending", created_at: new Date().toISOString(), ...p };
@@ -88,9 +95,8 @@
       return { payment: p, emailed: false };
     },
   };
-  demo.profiles.push({ id: "demo-a1", full_name: "New Applicant (sample)", email: "new@example.com", role: "applicant", active: true });
-  demo.payments = [{ id: "pay-demo", user_id: "demo-a1", full_name: "New Applicant (sample)", email: "new@example.com", phone: "98xxxxxx10",
-    plan: "Full course", amount: 1000, utr: "432112345678", paid_on: new Date().toISOString().slice(0, 10), status: "pending",
+  demo.payments = [{ id: "pay-demo", user_id: "demo-x", full_name: "New Member (sample)", email: "new@example.com", phone: "98xxxxxx10",
+    plan: "Seat reservation", amount: 25, tier: "reserved", utr: "432112345678", paid_on: new Date().toISOString().slice(0, 10), status: "pending",
     created_at: new Date().toISOString() }];
 
   // ---------------- Live mode (Supabase) ----------------
@@ -122,8 +128,8 @@
       const r = await sb.from("profiles").update({ must_change_password: false }).eq("id", me.id); fail(r.error);
       me.must_change_password = false; return true;
     },
-    async load(table) {
-      const q = sb.from(table).select("*").order(TABLE_ORDER[table] || "id", { ascending: table !== "documents" });
+    async load(table, cols) {
+      const q = this.client().from(table).select(cols || "*").order(TABLE_ORDER[table] || "id", { ascending: table !== "documents" });
       const { data, error } = await q; fail(error); return data || [];
     },
     async updateClass(code, patch) {
@@ -160,6 +166,8 @@
       const r = await sb.storage.from("files").remove([doc.storage_path]); fail(r.error);
       const { error } = await sb.from("documents").delete().eq("id", doc.id); fail(error);
     },
+    async catalog() { const { data, error } = await this.client().rpc("doc_catalog"); fail(error); return data || []; },
+    async setTier(id, tier) { const { error } = await sb.from("profiles").update({ tier }).eq("id", id); fail(error); },
     async listPeople() {
       const { data, error } = await sb.from("profiles").select("*").order("role").order("full_name"); fail(error); return data || [];
     },
@@ -177,7 +185,7 @@
     async resetPassword(id) { return (await this.adminCall({ action: "reset_password", id })).password; },
     async setActive(id, active) { await this.adminCall({ action: "set_active", id, active }); },
 
-    // Email code login (joins a new person as "applicant" if the email is new).
+    // Email code login (joins a new person as a free member if the email is new).
     async sendCode(email, full_name) {
       const { error } = await this.client().auth.signInWithOtp({
         email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + "/", data: full_name ? { full_name } : undefined },

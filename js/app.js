@@ -6,6 +6,11 @@
     "Not started": "var(--line)", Drafted: "var(--turmeric)", "Teacher review": "#8A6FD1",
     Final: "#5FAF7F", "Handed out": "var(--leaf)", Taught: "#0E5A31",
   };
+  const RANK = { public: 0, free: 1, reserved: 2, full: 3 };
+  const LEVELS = [["public", "Everyone, even without login"], ["free", "Free members and above"], ["reserved", "Seat reserved (₹25) and above"],
+    ["full", "Full students only"], ["teachers", "Teachers only"]];
+  const LEVEL_SHORT = { public: "open to all", free: "free members", reserved: "seat reserved", full: "full students", teachers: "teachers only" };
+  const TIER_NAME = { free: "Free member", reserved: "Seat reserved", full: "Full student" };
   const KINDS = ["Class handout", "Answer key", "Syllabus", "Reference", "Workbook", "Test", "Other"];
   const cfg = window.PORTAL_CONFIG || {};
   const $ = (s, el = document) => el.querySelector(s);
@@ -37,34 +42,41 @@
   const statusChip = (s) => h("span.chip", { class: READY.includes(s) ? "ok" : s === "Not started" ? "" : "warn" }, s || "—");
   const safeLink = (u) => (typeof u === "string" && /^https:\/\//.test(u) ? u : null);
 
+  const VIEWS = {};
   // ---------------- State ----------------
   const S = { me: null, data: {}, filters: { teacher: "", sec: "", status: "", q: "" } };
   const isAdmin = () => S.me && S.me.role === "admin";
   const isStaff = () => S.me && (S.me.role === "admin" || S.me.role === "teacher");
+  const isVisitor = () => !S.me || S.me.role === "visitor";
+  const myTier = () => (isVisitor() ? "public" : isStaff() ? "staff" : S.me.tier || "free");
+  const levelOf = (d) => (d.audience === "teachers" || d.kind === "Answer key" ? "teachers" : d.min_tier || "full");
+  const canSee = (d) => isStaff() || (levelOf(d) !== "teachers" && RANK[levelOf(d)] <= RANK[myTier()]);
 
   const PAGES = [
-    { id: "home", label: "Home", roles: ["admin", "teacher", "student", "applicant"] },
-    { id: "pay", label: "Join / Pay fee", roles: ["applicant"] },
-    { id: "classes", label: "Classes", roles: ["admin", "teacher", "student", "applicant"] },
-    { id: "handouts", label: "Handouts", roles: ["admin", "teacher", "student"] },
-    { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student", "applicant"] },
+    { id: "home", label: "Home", roles: ["admin", "teacher", "student", "visitor"] },
+    { id: "pay", label: "Reserve seat", roles: ["student"], when: () => myTier() === "free" || (myTier() === "reserved" && upgradePlans().length > 0) },
+    { id: "classes", label: "Classes", roles: ["admin", "teacher", "student", "visitor"] },
+    { id: "handouts", label: "Handouts", roles: ["admin", "teacher", "student", "visitor"] },
+    { id: "syllabus", label: "Syllabus", roles: ["admin", "teacher", "student", "visitor"] },
     { id: "teachers", label: "Teachers", roles: ["admin", "teacher"] },
-    { id: "calendar", label: "Calendar", roles: ["admin", "teacher", "student", "applicant"] },
+    { id: "calendar", label: "Calendar", roles: ["admin", "teacher", "student", "visitor"] },
     { id: "payments", label: "Payments", roles: ["admin"] },
     { id: "tasks", label: "Tasks", roles: ["admin", "teacher"] },
     { id: "workbook", label: "Workbook", roles: ["admin", "teacher"] },
     { id: "people", label: "People", roles: ["admin"] },
-    { id: "account", label: "My account", roles: ["admin", "teacher", "student", "applicant"] },
+    { id: "account", label: "My account", roles: ["admin", "teacher", "student"] },
+    { id: "login", label: "Log in / Join free", roles: ["visitor"] },
   ];
 
   async function loadAll() {
-    const tables = ["sections", "classes", "calendar_phases", "not_covered"];
-    if (S.me.role !== "applicant") tables.push("documents");
+    const tables = ["sections", "classes", "calendar_phases", "not_covered", "documents"];
     if (isStaff()) tables.push("tasks", "workbook");
-    const res = await Promise.all(tables.map((t) => Api.load(t).catch((e) => { console.error(t, e); return []; })));
+    const cols = { classes: isVisitor() ? "code,week,week_of,sec,topic,csir,teacher,status" : "*" };
+    const res = await Promise.all(tables.map((t) => Api.load(t, cols[t]).catch((e) => { console.error(t, e); return []; })));
     tables.forEach((t, i) => (S.data[t] = res[i]));
-    if (!S.data.documents) S.data.documents = [];
-    S.data.payments = S.me.role === "teacher" ? [] : await Api.loadPayments().catch((e) => { console.error("payments", e); return []; });
+    S.data.catalog = isStaff() ? S.data.documents.filter((d) => levelOf(d) !== "teachers")
+      : await Api.catalog().catch((e) => { console.error("catalog", e); return []; });
+    S.data.payments = isAdmin() || S.me.role === "student" ? await Api.loadPayments().catch((e) => { console.error("payments", e); return []; }) : [];
     if (!isStaff()) { S.data.tasks = []; S.data.workbook = []; }
   }
 
@@ -78,11 +90,13 @@
       h("div.top-in", null,
         h("a.brand", { href: "#home" }, h("img", { src: "assets/ankurx_books_symbol.png", alt: "" }),
           h("div", null, h("b", null, "CSIR NET · Botany"), h("span", null, "AnkurX Books course portal"))),
+        isVisitor() ? h("div.who", null, h("a.btn.primary.sm", { href: "#login" }, "Log in / Join free")) :
         S.me ? h("div.who", null,
           h("span", null, S.me.full_name || S.me.email),
-          h("span.role-chip", { class: S.me.role }, S.me.role + (S.me.teacher_code ? " " + S.me.teacher_code : "")),
+          h("span.role-chip", { class: S.me.role === "student" ? "tier-" + myTier() : S.me.role },
+            S.me.role === "student" ? TIER_NAME[myTier()] : S.me.role + (S.me.teacher_code ? " " + S.me.teacher_code : "")),
           h("button.btn.sm", { onclick: logout }, "Log out")) : null),
-      S.me ? h("nav.nav", { id: "nav" }, PAGES.filter((p) => p.roles.includes(S.me.role)).map((p) =>
+      S.me ? h("nav.nav", { id: "nav" }, PAGES.filter((p) => p.roles.includes(S.me.role) && (!p.when || p.when())).map((p) =>
         h("a", { href: "#" + p.id, "data-page": p.id }, p.label))) : null);
     const main = h("main", { id: "main" });
     const foot = h("footer", null, h("div", null,
@@ -95,7 +109,8 @@
   function route() {
     if (!S.me) return;
     let id = (location.hash || "#home").slice(1).split("/")[0];
-    const page = PAGES.find((p) => p.id === id && p.roles.includes(S.me.role)) || PAGES[0];
+    const page = PAGES.find((p) => p.id === id && p.roles.includes(S.me.role)) ||
+      (isVisitor() && ["account", "pay", "payments", "people", "tasks", "workbook", "teachers"].includes(id) ? PAGES.find((p) => p.id === "login") : PAGES[0]);
     if (S.me.must_change_password && Api.live) id = "account"; else id = page.id;
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === id));
     const main = $("#main");
@@ -106,28 +121,25 @@
   }
 
   async function logout() { await Api.signOut(); S.me = null; S.data = {}; location.hash = ""; start(); }
+  const VISITOR = { role: "visitor", full_name: "" };
 
   // ---------------- Login ----------------
-  function renderLogin(message) {
-    const app = $("#app");
-    app.replaceChildren();
-    if (!Api.live) app.append(h("div.banner", null, h("div", null, h("b", null, "Preview mode. "), "Choose a role to look around. Nothing is saved.")));
-    const box = h("div.login");
+  function loginCard(message) {
     const card = h("div.card");
     card.append(h("img.logo", { src: "assets/ankurx_books_logo.png", alt: "AnkurX Books" }),
-      h("h1", { style: "text-align:center" }, "CSIR NET course portal"),
-      h("p.muted.small", { style: "text-align:center;margin:0" }, cfg.COURSE_NAME || ""));
+      h("h1", { style: "text-align:center" }, "Log in or join free"),
+      h("p.muted.small", { style: "text-align:center;margin:0" }, "Free members read more handouts and practise questions. Joining takes one minute."));
     if (message) card.append(h("p.msg.bad", null, message));
-    if (Api.live) { card.append(codeLogin(), passwordLogin());
-    } else {
+    if (Api.live) { card.append(codeLogin(), passwordLogin()); }
+    else {
       card.append(h("div.demo-roles", null,
-        ["admin", "teacher", "student", "applicant"].map((r) => h("button.btn", { class: r === "admin" ? "primary" : "", onclick: async () => {
-          S.me = await Api.signIn(r); await enter();
-        } }, r === "applicant" ? "Look around as a new student (not paid yet)" : "Look around as " + r))));
+        [["admin", "admin"], ["teacher", "teacher"], ["student", "full student"], ["member", "free member"]].map(([r, label]) =>
+          h("button.btn", { class: r === "admin" ? "primary" : "", onclick: async () => { S.me = await Api.signIn(r); location.hash = "#home"; await enter(); } },
+            "Look around as " + label))));
     }
-    box.append(card);
-    app.append(box);
+    return h("div.login", { style: "margin-top:0" }, card);
   }
+  VIEWS.login = (main) => main.append(loginCard(S.loginMsg)); 
 
   // Students: log in or join with a 6-digit code sent to their email (no password needed).
   function codeLogin() {
@@ -162,7 +174,7 @@
           const me = await Api.verifyCode(em, code.value.trim());
           if (!me) throw new Error("This account is not ready yet. Please try again in a minute.");
           if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
-          S.me = me; await enter();
+          S.me = me; location.hash = "#home"; await enter();
         } catch (err) {
           out.className = "msg bad"; out.textContent = /expired|invalid/i.test(err.message) ? "This code is wrong or too old. Ask for a new code." : err.message;
         } finally { btn.disabled = false; }
@@ -188,7 +200,7 @@
         const me = await Api.signIn(email.value.trim(), pw.value);
         if (!me) throw new Error("This account is not set up yet. Please contact the admin.");
         if (me.inactive) { await Api.signOut(); throw new Error("This account is switched off. Please contact the admin."); }
-        S.me = me; await enter();
+        S.me = me; location.hash = "#home"; await enter();
       } catch (err) {
         out.className = "msg bad"; out.textContent = /invalid/i.test(err.message) ? "Email or password is wrong." : err.message;
       } finally { btn.disabled = false; }
@@ -205,22 +217,29 @@
   }
 
   // ---------------- Views ----------------
-  const VIEWS = {};
 
   VIEWS.home = (main) => {
     const C = S.data.classes || [];
     const docs = S.data.documents || [];
     const today = new Date().toISOString().slice(0, 10);
     const first = C.map((c) => c.week_of).filter(Boolean).sort()[0];
-    const head = h("section.sec", null,
-      h("h1", null, "Welcome, " + (S.me.full_name || "").split(" ").slice(0, 3).join(" ")),
-      h("p.muted", { style: "margin:0" }, S.me.role === "applicant"
-        ? "Look at the course plan and syllabus. Pay the course fee to open the class handouts."
-        : S.me.role === "student"
-        ? "Your class handouts and syllabus are here. Download a handout before each class."
-        : "The whole course at a glance: classes, handouts, teachers and tasks."));
-    main.append(head);
-    if (S.me.role === "applicant") { main.append(admissionCard()); }
+    if (isVisitor()) {
+      main.append(h("section.sec", null,
+        h("h1", null, "CSIR NET Life Sciences — Botany track"),
+        h("p", { style: "margin:0;max-width:720px" }, "A complete self-study course in easy English: " + (C.length || 93) +
+          " class handouts in teaching order, previous-year questions (PYQs) with answers, and practice that is checked for you. Explore freely; join free to read more."),
+        h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, h("a.btn.primary", { href: "#login" }, "Join free"),
+          h("a.btn", { href: "#handouts" }, "Read the sample handout"), h("a.btn", { href: "#syllabus" }, "See the syllabus"))));
+      main.append(levelsCard());
+    } else {
+      main.append(h("section.sec", null,
+        h("h1", null, "Welcome, " + (S.me.full_name || "").split(" ").slice(0, 3).join(" ")),
+        h("p.muted", { style: "margin:0" }, S.me.role === "student"
+          ? "Your handouts and syllabus are here. Download a handout before each class."
+          : "The whole course at a glance: classes, handouts, teachers and tasks.")));
+      const up = S.me.role === "student" ? upgradeCard() : null;
+      if (up) main.append(up);
+    }
 
     const tiles = h("div.grid");
     const handouts = docs.filter((d) => d.kind === "Class handout");
@@ -236,14 +255,10 @@
         tile("Classes taught", taught, ""),
         tile("Open tasks", open, h("a", { href: "#tasks" }, "see tasks")),
         tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
-    } else if (S.me.role === "applicant") {
-      tiles.append(
-        tile("Classes in the course", C.length, h("a", { href: "#classes" }, "see the plan")),
-        tile("Course sections", (S.data.sections || []).length, h("a", { href: "#syllabus" }, "see the syllabus")),
-        tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
     } else {
+      const cat = (S.data.catalog || []).filter((d) => d.kind === "Class handout");
       tiles.append(
-        tile("Handouts available", handouts.length, h("a", { href: "#handouts" }, "open handouts")),
+        tile("Handouts open for you", handouts.length, h("a", { href: "#handouts" }, cat.length > handouts.length ? `${cat.length - handouts.length} more after joining` : "open handouts")),
         tile("Classes in the course", C.length, "27 sections"),
         tile("Teaching starts", first ? fmtDate(first) : "—", "Week 0"));
     }
@@ -262,7 +277,7 @@
     main.append(h("section.sec", null, h("h2", null, "Coming up"),
       upcoming.length ? classTable(upcoming, false) : h("p.muted", null, "No dated classes ahead.")));
 
-    if (S.me.role === "applicant") return;
+    if (isVisitor()) return;
     const recent = docs.slice().sort((a, b) => String(b.uploaded_at || "").localeCompare(String(a.uploaded_at || ""))).slice(0, 5);
     main.append(h("section.sec", null, h("div.sec-head", null, h("h2", null, "Latest files"), h("a", { href: "#handouts", class: "small" }, "all files →")),
       recent.length ? h("div.card", null, h("div.files", null, recent.map(fileRow))) : h("p.muted", null, "No files yet.")));
@@ -311,7 +326,9 @@
         h("td", null, h("div", null, c.topic), h("div.small.muted", null, `S${c.sec} · ${secTitle[c.sec] || ""}${c.csir ? " · CSIR " + c.csir : ""}`)),
         h("td.num", null, c.teacher || "—"),
         h("td", null, statusCell),
-        h("td", null, hd ? h("button.btn.sm", { onclick: () => openFile(hd) }, "Handout") : h("span.muted.small", null, "—"),
+        h("td", null, hd ? h("button.btn.sm", { onclick: () => openFile(hd) }, "Handout")
+          : (S.data.catalog || []).some((d) => d.class_code === c.code && d.kind === "Class handout")
+            ? h("a.chip", { href: isVisitor() ? "#login" : "#pay", title: "Join to open this handout" }, "🔒 handout") : h("span.muted.small", null, "—"),
           key ? h("button.btn.sm", { style: "margin-left:4px", onclick: () => openFile(key) }, "Key") : null)));
     }
     return h("div.tablewrap", null, h("table", null,
@@ -455,7 +472,13 @@
     return h("div.file", { class: isKey ? "key" : "" },
       h("div.ico", { "aria-hidden": "true" }, "PDF"),
       h("div.meta", null, h("b", null, d.title),
-        h("span.small.muted", null, [d.kind, d.class_code, d.status, fmtSize(d.size_bytes), isKey ? "teachers only" : null].filter(Boolean).join(" · "))),
+        h("span.small.muted", null, [d.kind, d.class_code, d.status, fmtSize(d.size_bytes), isStaff() ? "for " + LEVEL_SHORT[levelOf(d)] : null].filter(Boolean).join(" · "))),
+      isAdmin() && Api.live && !isKey ? h("select.input", { "aria-label": "Who can see " + d.title, style: "padding:3px 6px;font-size:.8rem", onchange: async (e) => {
+        const v = e.target.value; e.target.disabled = true;
+        const patch = v === "teachers" ? { audience: "teachers" } : { audience: "students", min_tier: v };
+        try { Object.assign(d, await Api.updateDoc(d.id, patch)); } catch (err) { alert("Not saved: " + err.message); e.target.value = levelOf(d); }
+        finally { e.target.disabled = false; }
+      } }, LEVELS.map(([v, t]) => h("option", { value: v, selected: levelOf(d) === v }, t))) : null,
       h("button.btn.sm.primary", { onclick: () => openFile(d) }, "Open"),
       h("button.btn.sm", { onclick: () => downloadFile(d) }, "Download"),
       isAdmin() && Api.live ? h("button.btn.sm.danger", { onclick: async () => {
@@ -465,24 +488,29 @@
   }
 
   VIEWS.handouts = (main) => {
-    const D = S.data.documents || [];
+    // Staff see every file; students and visitors see the full list, with locks on what opens at a higher level.
+    const D = isStaff() ? (S.data.documents || []) : (S.data.catalog || []).map((c) => (S.data.documents || []).find((d) => d.id === c.id) || { ...c, _locked: true });
+    const row = (d) => (d._locked ? lockedRow(d) : fileRow(d));
+    const byCode = (a, b) => String(a.class_code).localeCompare(String(b.class_code));
     const groups = [
-      ["Class handouts", D.filter((d) => d.kind === "Class handout").sort((a, b) => String(a.class_code).localeCompare(String(b.class_code)))],
-      ["Answer keys (teachers only)", isStaff() ? D.filter((d) => d.kind === "Answer key").sort((a, b) => String(a.class_code).localeCompare(String(b.class_code))) : []],
+      ["Class handouts", D.filter((d) => d.kind === "Class handout").sort(byCode)],
+      ["Answer keys (teachers only)", isStaff() ? D.filter((d) => d.kind === "Answer key").sort(byCode) : []],
       ["Syllabus and official documents", D.filter((d) => ["Syllabus", "Reference"].includes(d.kind))],
       ["Workbook and tests", D.filter((d) => ["Workbook", "Test"].includes(d.kind))],
       ["Other", D.filter((d) => d.kind === "Other")],
     ];
+    const locked = D.filter((d) => d._locked).length;
     main.append(h("section.sec", null, h("h1", null, "Handouts and files"),
-      h("p.muted", { style: "margin:0" }, S.me.role === "student" ? "Open a file to read it, or save it to your phone." :
-        "Students see class handouts, syllabus and official files. Answer keys are only for teachers.")));
+      h("p.muted", { style: "margin:0" }, isStaff() ? "Admin sets who can see each file: everyone, free members, seat reserved, full students, or teachers only. Answer keys are always teachers only."
+        : "Open a file to read it, or save it to your phone." + (locked ? ` 🔒 ${locked} more open at the next level.` : ""))));
+    if (!isStaff()) { const up = isVisitor() ? h("p.msg.ok", { style: "margin:0" }, "Join free with your email to open more handouts. ", h("a", { href: "#login" }, "Join free →")) : upgradeCard(); if (up && locked) main.append(up); }
     if (isAdmin()) main.append(uploadForm());
     for (const [name, rows] of groups) {
       if (!rows.length && !(name.startsWith("Class") || (name.startsWith("Answer") && isStaff()))) continue;
       main.append(h("section.sec", null, h("h2", null, `${name} (${rows.length})`),
-        rows.length ? h("div.card", null, h("div.files", null, rows.map(fileRow))) : h("p.muted", null, "None yet.")));
+        rows.length ? h("div.card", null, h("div.files", null, rows.map(row))) : h("p.muted", null, "None yet.")));
     }
-  }
+  };
 
   function uploadForm() {
     const file = h("input.input", { type: "file", accept: "application/pdf,.pdf", required: true });
@@ -490,7 +518,7 @@
     const kind = h("select.input", null, KINDS.map((k) => h("option", { value: k }, k)));
     const code = h("select.input", null, h("option", { value: "" }, "— none —"), (S.data.classes || []).map((c) => h("option", { value: c.code }, `${c.code} ${c.topic.slice(0, 40)}`)));
     const status = h("select.input", null, ["Draft", "Final", "Handed out"].map((s) => h("option", { value: s }, s)));
-    const aud = h("select.input", null, h("option", { value: "students" }, "Students and teachers"), h("option", { value: "teachers" }, "Teachers only"));
+    const aud = h("select.input", null, LEVELS.map(([v, t]) => h("option", { value: v, selected: v === "full" }, t)));
     kind.addEventListener("change", () => { if (kind.value === "Answer key") aud.value = "teachers"; aud.disabled = kind.value === "Answer key"; });
     file.addEventListener("change", () => {
       const f = file.files[0]; if (!f || title.value) return;
@@ -509,7 +537,8 @@
       btn.disabled = true; out.replaceChildren(h("p.small.muted", null, "Uploading…"));
       try {
         const row = await Api.uploadDoc(f, { title: title.value.trim(), kind: kind.value, class_code: code.value || null,
-          audience: kind.value === "Answer key" ? "teachers" : aud.value, status: status.value });
+          audience: kind.value === "Answer key" || aud.value === "teachers" ? "teachers" : "students",
+          min_tier: aud.value === "teachers" ? "full" : aud.value, status: status.value });
         S.data.documents.unshift(row); route();
       } catch (err) { out.replaceChildren(h("p.msg.bad", null, "Not uploaded: " + err.message)); }
       finally { btn.disabled = false; }
@@ -582,7 +611,11 @@
       listBox.replaceChildren(h("p.small.muted", null, counts), h("div.tablewrap", null, h("table", null,
         h("thead", null, h("tr", null, ["Name", "Email", "Role", "Roll / code", "Status", ""].map((x) => h("th", null, x)))),
         h("tbody", null, P.map((p) => h("tr", null, h("td", null, p.full_name), h("td.small", null, p.email),
-          h("td", null, h("span.role-chip", { class: p.role }, p.role)), h("td.num", null, p.teacher_code || p.roll_no || "—"),
+          h("td", null, h("span.role-chip", { class: p.role }, p.role),
+            p.role === "student" ? h("select.input", { "aria-label": "Level of " + p.full_name, style: "margin-left:6px;padding:2px 6px;font-size:.8rem",
+              onchange: async (e) => { try { await Api.setTier(p.id, e.target.value); p.tier = e.target.value; } catch (err) { alert(err.message); e.target.value = p.tier; } } },
+              Object.entries(TIER_NAME).map(([v, t]) => h("option", { value: v, selected: (p.tier || "free") === v }, t))) : null),
+          h("td.num", null, p.teacher_code || p.roll_no || "—"),
           h("td", null, p.active ? h("span.chip.ok", null, "active") : h("span.chip.bad", null, "switched off")),
           h("td", null, p.id === S.me.id ? h("span.small.muted", null, "you") : [
             h("button.btn.sm", { onclick: async () => {
@@ -626,19 +659,53 @@
   const payChip = (st) => h("span.chip", { class: st === "approved" ? "ok" : st === "rejected" ? "bad" : "warn" },
     st === "approved" ? "confirmed" : st === "rejected" ? "not confirmed" : "waiting for check");
 
-  function admissionCard() {
+  const upgradePlans = () => (P().PLANS || []).filter((p) => p.amount > 0 && RANK[p.tier] > RANK[myTier()]);
+  const payOpen = () => !!P().UPI_ID && upgradePlans().length > 0;
+
+  // The four levels, for visitors.
+  function levelsCard() {
+    const L = cfg.LEVELS_TEXT || {};
+    const col = (title, price, items, cta) => h("div.card", { style: "display:flex;flex-direction:column;gap:6px" },
+      h("h3", null, title), h("div.small.muted", null, price),
+      h("ul.small", { style: "margin:0;padding-left:18px" }, items.map((x) => h("li", null, x))), cta || null);
+    return h("section.sec", null, h("h2", null, "How you can study with us"), h("div.grid", null,
+      col("Visitor", "No login", L.public || [], null),
+      col("Free member", "Free · join with your email", L.free || [], h("a.btn.primary.sm", { href: "#login", style: "align-self:flex-start" }, "Join free")),
+      col("Seat reserved", "₹25 · Founding Member", L.reserved || [], null),
+      col("Full student", "From January 2027", L.full || [], null)));
+  }
+
+  // What a student sees about the next level.
+  function upgradeCard() {
     const mine = S.data.payments || [];
     const pend = mine.find((p) => p.status === "pending");
-    const rej = mine.find((p) => p.status === "rejected");
+    const rej = mine.find((p) => p.status === "rejected" && !mine.some((q) => q.status !== "rejected" && q.created_at > p.created_at));
     if (pend) return h("div.card", { style: "border-color:var(--turmeric)" },
       h("h2", null, "Thank you! Your payment is being checked"),
-      h("p", { style: "margin:6px 0 0" }, `${rupees(pend.amount)} · UTR ${pend.utr} · sent ${fmtDate(pend.created_at)}`),
-      h("p.small.muted", { style: "margin:6px 0 0" }, "Your admission will be confirmed within 24 hours. We will email you, and the handouts will open here."));
-    return h("div.card", { style: "border-color:var(--leaf)" },
-      h("h2", null, "Join the course"),
+      h("p", { style: "margin:6px 0 0" }, `${rupees(pend.amount)} · ${pend.plan} · UTR ${pend.utr} · sent ${fmtDate(pend.created_at)}`),
+      h("p.small.muted", { style: "margin:6px 0 0" }, "It will be confirmed within 24 hours. We will email you, and more will open here."));
+    const t = myTier();
+    if (t === "free") return h("div.card", { style: "border-color:var(--leaf)" },
+      h("h2", null, "Reserve your seat for the January batch — ₹25"),
       rej ? h("p.msg.bad", { style: "margin:8px 0 0" }, `Your last payment (UTR ${rej.utr}) could not be confirmed${rej.admin_note ? ": " + rej.admin_note : "."} Please check and send again.`) : null,
-      h("p", { style: "margin:8px 0 10px" }, "Pay the course fee by UPI and send us the transaction number. We confirm within 24 hours."),
-      h("a.btn.primary", { href: "#pay" }, "Pay the fee →"));
+      h("ul.small", { style: "margin:8px 0;padding-left:18px" }, ((cfg.LEVELS_TEXT || {}).reserved || []).map((x) => h("li", null, x))),
+      h("p.small.muted", { style: "margin:0 0 10px" }, cfg.RESERVE_TERMS || ""),
+      payOpen() ? h("a.btn.primary", { href: "#pay" }, "Reserve my seat →") : h("span.chip.warn", null, "Seat reservation opens soon"));
+    if (t === "reserved") return h("div.card", { style: "border-color:var(--leaf)" },
+      h("h2", null, "✓ Your seat is reserved — you are a Founding Member"),
+      h("p", { style: "margin:6px 0 0" }, cfg.FOUNDING_TEXT || "Admission opens in January 2027. We will email you."),
+      payOpen() ? h("a.btn.primary", { href: "#pay", style: "margin-top:10px" }, "Take admission →") : null);
+    return null;
+  }
+  function lockedRow(d) {
+    const lvl = levelOf(d);
+    const cta = isVisitor() ? h("a.btn.sm.primary", { href: "#login" }, lvl === "free" ? "Join free to open" : "Join free")
+      : myTier() === "free" && payOpen() ? h("a.btn.sm.primary", { href: "#pay" }, "Reserve seat ₹25") : null;
+    return h("div.file.locked", null,
+      h("div.ico", { "aria-hidden": "true" }, "🔒"),
+      h("div.meta", null, h("b", null, d.title),
+        h("span.small.muted", null, [d.kind, d.class_code, "for " + LEVEL_SHORT[lvl]].filter(Boolean).join(" · "))),
+      cta);
   }
 
   function upiLink(plan) {
@@ -654,13 +721,13 @@
   }
 
   VIEWS.pay = (main) => {
-    main.append(h("section.sec", null, h("h1", null, "Join the course · Pay the fee"),
-      h("p.muted", { style: "margin:0" }, "Three easy steps. Your admission is confirmed within 24 hours.")));
+    main.append(h("section.sec", null, h("h1", null, myTier() === "free" ? "Reserve your seat" : "Take admission"),
+      h("p.muted", { style: "margin:0" }, "Three easy steps. We confirm within 24 hours.")));
     const mine = S.data.payments || [];
-    if (mine.some((p) => p.status === "pending")) { main.append(admissionCard()); return; }
-    const plans = (P().PLANS || []).filter((p) => p.amount > 0);
-    if (!P().UPI_ID || !plans.length) {
-      main.append(h("div.card", null, h("p", { style: "margin:0" }, "Online fee payment opens soon. Please check again in a few days.")));
+    if (mine.some((p) => p.status === "pending")) { main.append(upgradeCard()); return; }
+    const plans = upgradePlans();
+    if (!payOpen()) {
+      main.append(h("div.card", null, h("p", { style: "margin:0" }, "Online payment opens soon. Please check again in a few days.")));
       return;
     }
     let plan = plans[0];
@@ -702,14 +769,14 @@
           if (f.size > 5 * 1048576) throw new Error("The screenshot is over 5 MB. Please send a smaller picture.");
           path = await Api.uploadShot(f);
         }
-        const r = await Api.submitPayment({ full_name: name.value.trim(), phone: phone.value.trim(), plan: plan.name, amount: plan.amount,
+        const r = await Api.submitPayment({ full_name: name.value.trim(), phone: phone.value.trim(), plan: plan.name, amount: plan.amount, tier: plan.tier,
           utr: utr.value.trim(), paid_on: day.value, screenshot_path: path });
         S.data.payments = [r.payment, ...(S.data.payments || [])];
         main.replaceChildren(h("section.sec", null, h("div.card", { style: "border-color:var(--leaf);text-align:center;padding:28px 16px" },
           h("div", { style: "font-size:2.4rem" }, "🙏"),
           h("h1", null, "Thank you, " + name.value.trim().split(" ")[0] + "!"),
           h("p", null, `We received your payment details: ${rupees(plan.amount)}, UTR ${r.payment.utr}.`),
-          h("p", null, h("b", null, "Your admission will be confirmed within 24 hours.")),
+          h("p", null, h("b", null, "It will be confirmed within 24 hours.")),
           h("p.small.muted", null, r.emailed ? "We have also sent this to " + S.me.email + ". You will get another email when it is confirmed."
             : "You will get an email at " + S.me.email + " when it is confirmed."),
           h("a.btn", { href: "#home" }, "Back to home"))));
@@ -785,9 +852,9 @@
       h("div.card", null,
         h("p", { style: "margin:0" }, h("b", null, S.me.full_name), h("br"), h("span.muted", null, S.me.email)),
         h("p.small.muted", null, `Role: ${S.me.role}${S.me.teacher_code ? " (" + S.me.teacher_code + ")" : ""}${S.me.roll_no ? " · Roll no. " + S.me.roll_no : ""}`)),
-      ["student", "applicant"].includes(S.me.role) ? h("p.small.muted", { style: "margin:0" },
+      S.me.role === "student" ? h("p.small.muted", { style: "margin:0" },
         "You log in with a code sent to your email, so a password is not needed. You may set one below if you like.") : null,
-      S.me.role === "applicant" ? admissionCard() : null,
+      S.me.role === "student" ? upgradeCard() : null,
       h("form.card.form", { onsubmit: async (e) => {
         e.preventDefault();
         if (pw1.value !== pw2.value) { out.className = "msg bad"; out.textContent = "The two passwords are not the same."; return; }
@@ -811,11 +878,13 @@
 
   // ---------------- Start ----------------
   async function start() {
-    renderLogin();
+    $("#app").replaceChildren(h("p", { style: "padding:24px" }, "Loading…"));
     let me = null;
+    S.loginMsg = "";
     try { me = await Api.session(); } catch (e) { console.error(e); }
-    if (me && me.inactive) { await Api.signOut(); return renderLogin("This account is switched off. Please contact the admin."); }
-    if (me) { S.me = me; await enter(); }
+    if (me && me.inactive) { await Api.signOut(); me = null; S.loginMsg = "This account is switched off. Please contact the admin."; location.hash = "#login"; }
+    S.me = me || VISITOR;
+    await enter();
   }
   window.addEventListener("hashchange", route);
   start();

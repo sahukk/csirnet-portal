@@ -65,6 +65,7 @@ Deno.serve(async (req) => {
     const full_name = String(body.full_name ?? "").trim().slice(0, 120);
     const phone = String(body.phone ?? "").replace(/[^\d+ ]/g, "").slice(0, 16) || null;
     const plan = String(body.plan ?? "").trim().slice(0, 80);
+    const tier = body.tier === "full" ? "full" : "reserved";
     const amount = Math.round(Number(body.amount));
     const utr = String(body.utr ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const paid_on = /^\d{4}-\d{2}-\d{2}$/.test(String(body.paid_on ?? "")) ? body.paid_on : null;
@@ -80,7 +81,7 @@ Deno.serve(async (req) => {
     if (dup) return json({ error: "This UTR number has already been sent. If this is a mistake, reply to the email you received." }, 400);
 
     const { data: pay, error } = await admin.from("payments").insert({
-      user_id: me.id, full_name, email: me.email, phone, plan, amount, utr, paid_on, screenshot_path: shot,
+      user_id: me.id, full_name, email: me.email, phone, plan, amount, tier, utr, paid_on, screenshot_path: shot,
     }).select().single();
     if (error) return json({ error: /duplicate/i.test(error.message) ? "This UTR number has already been sent." : error.message }, 400);
     if (!me.full_name || (phone && !me.phone)) {
@@ -91,7 +92,7 @@ Deno.serve(async (req) => {
       `Dear ${esc(full_name)},`,
       `Thank you for joining the <b>CSIR NET Life Sciences (Botany track)</b> course of AnkurX Books.`,
       `We have received your payment details:<br>Paid for: <b>${esc(plan)}</b><br>Amount: <b>${rupees(amount)}</b><br>UTR / transaction no.: <b>${esc(utr)}</b>`,
-      `We will check the payment and <b>confirm your admission within 24 hours</b>. You will get another email when it is confirmed, and your handouts will open on the portal.`,
+      `We will check the payment and <b>confirm it within 24 hours</b>. You will get another email when it is confirmed.`,
       `If you have a question, simply reply to this email.`,
       `With best wishes,<br>Dr K.K. Sahu<br>AnkurX Books`,
     ], adminEmails[0]);
@@ -116,13 +117,22 @@ Deno.serve(async (req) => {
     if (error) return json({ error: error.message }, 400);
 
     if (decision === "approved") {
-      await admin.from("profiles").update({ role: "student" }).eq("id", pay.user_id).eq("role", "applicant");
+      const { data: prof } = await admin.from("profiles").select("role, tier").eq("id", pay.user_id).single();
+      const rank: Record<string, number> = { free: 1, reserved: 2, full: 3 };
+      if (prof && prof.role === "student" && (rank[pay.tier] ?? 0) > (rank[prof.tier] ?? 0)) {
+        await admin.from("profiles").update({ tier: pay.tier }).eq("id", pay.user_id);
+      }
     }
+    const full = pay.tier === "full";
     const mail = decision === "approved"
-      ? await sendMail([pay.email], "Admission confirmed — welcome to the course", [
+      ? await sendMail([pay.email], full ? "Admission confirmed — welcome to the course" : "Your seat is reserved — thank you", [
           `Dear ${esc(pay.full_name)},`,
-          `Your payment of <b>${rupees(pay.amount)}</b> (UTR ${esc(pay.utr)}) is confirmed. <b>Welcome to the CSIR NET Life Sciences course!</b>`,
-          `Your class handouts are now open. Log in here with this email address: <a href="${SITE}">${SITE}</a>`,
+          full
+            ? `Your payment of <b>${rupees(pay.amount)}</b> (UTR ${esc(pay.utr)}) is confirmed. <b>Welcome to the CSIR NET Life Sciences course!</b>`
+            : `Your payment of <b>${rupees(pay.amount)}</b> (UTR ${esc(pay.utr)}) is confirmed. <b>Your seat for the January batch is reserved</b>, and you are now a Founding Member.`,
+          full
+            ? `All your class handouts are now open. Log in with this email address: <a href="${SITE}">${SITE}</a>`
+            : `More handouts and practice are now open for you. This amount will be adjusted in the course fee, and it will be refunded if admission does not open by 31 March 2027. Log in: <a href="${SITE}">${SITE}</a>`,
           note ? `Note: ${esc(note)}` : "",
           `With best wishes,<br>Dr K.K. Sahu<br>AnkurX Books`,
         ].filter(Boolean), adminEmails[0])

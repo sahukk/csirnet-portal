@@ -32,8 +32,13 @@ With empty values in `js/config.js` the site runs on sample data: open index.htm
 - `js/config.js` → PAYMENT: UPI ID, payee name, fee plans.
 - Flow: student joins with email code → pays by UPI QR → sends UTR (+ screenshot) → gets "thank you, confirmed within 24 hours" email → admin approves on Payments page → becomes student, handouts open, gets "admission confirmed" email.
 
+## Step 3: four levels (added 27 Nov 2026)
+- `supabase/levels.sql` (run once): students have a tier free / reserved / full; files have a level (min_tier) public / free / reserved / full (or teachers only).
+- Visitors (no login) see the course plan, syllabus, calendar and files marked "public"; every locked file is listed with a 🔒 and a "Join free" / "Reserve seat" prompt (function doc_catalog gives titles only).
+- Admin: Handouts page has a "who can see" menu on every file; People page has a level menu for every student. Approving a payment raises the student's level (₹25 → seat reserved).
+- Texts for the levels, the ₹25 terms and the Founding Member line are in `js/config.js`.
+
 ## Access rules (summary)
-- Applicants (joined, not paid): course plan, calendar, syllabus; their own payments. No handouts.
 - Students: sections, classes, calendar, syllabus; files marked "students". Never answer keys, tasks, workbook or other people.
 - Teachers: everything students see + answer keys, tasks (tick), workbook; may change status/notes of their own classes only.
 - Admin: everything; adds people; uploads files.
