@@ -116,8 +116,9 @@
       const { data, error } = await sb.from("tasks").insert({ title, owner }).select().single(); fail(error); return data;
     },
     async deleteTask(id) { const { error } = await sb.from("tasks").delete().eq("id", id); fail(error); },
-    async fileUrl(doc) {
-      const { data, error } = await sb.storage.from("files").createSignedUrl(doc.storage_path, 600, { download: doc.file_name || true });
+    async fileUrl(doc, download) {
+      const opts = download ? { download: doc.file_name || true } : undefined;
+      const { data, error } = await sb.storage.from("files").createSignedUrl(doc.storage_path, 600, opts);
       fail(error); return data.signedUrl;
     },
     async uploadDoc(file, meta) {

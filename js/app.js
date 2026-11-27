@@ -361,12 +361,23 @@
   };
 
   // ---------------- Files ----------------
+  // Open: show the PDF in a new tab (opened at the click, so Safari does not block it).
   async function openFile(doc) {
     const win = window.open("about:blank", "_blank");
     try {
-      const url = await Api.fileUrl(doc);
-      if (win) win.location = url; else location.href = url;
+      const url = await Api.fileUrl(doc, false);
+      if (win) win.location.replace(url); else location.href = url;
     } catch (e) { if (win) win.close(); alert(e.message); }
+  }
+  // Download: save the file without opening an empty tab.
+  async function downloadFile(doc) {
+    try {
+      const url = await Api.fileUrl(doc, true);
+      const a = document.createElement("a");
+      a.href = url; a.rel = "noopener";
+      if (doc.file_name) a.download = doc.file_name;
+      document.body.append(a); a.click(); a.remove();
+    } catch (e) { alert(e.message); }
   }
   function fileRow(d) {
     const isKey = d.kind === "Answer key";
@@ -374,7 +385,8 @@
       h("div.ico", { "aria-hidden": "true" }, "PDF"),
       h("div.meta", null, h("b", null, d.title),
         h("span.small.muted", null, [d.kind, d.class_code, d.status, fmtSize(d.size_bytes), isKey ? "teachers only" : null].filter(Boolean).join(" · "))),
-      h("button.btn.sm.primary", { onclick: () => openFile(d) }, "Open / download"),
+      h("button.btn.sm.primary", { onclick: () => openFile(d) }, "Open"),
+      h("button.btn.sm", { onclick: () => downloadFile(d) }, "Download"),
       isAdmin() && Api.live ? h("button.btn.sm.danger", { onclick: async () => {
         if (!confirm(`Delete "${d.title}"? Students and teachers will no longer see it.`)) return;
         try { await Api.deleteDoc(d); S.data.documents = S.data.documents.filter((x) => x.id !== d.id); route(); } catch (e) { alert(e.message); }
