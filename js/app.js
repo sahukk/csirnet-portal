@@ -715,7 +715,7 @@
 
   function upiLink(plan) {
     const q = new URLSearchParams({ pa: P().UPI_ID, pn: P().PAYEE_NAME || "AnkurX Books", am: String(plan.amount), cu: "INR",
-      tn: ("CSIR NET " + plan.name).slice(0, 40) });
+      tn: ("CSIRNET " + plan.name).replace(/[^A-Za-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 30) });
     return "upi://pay?" + q.toString().replace(/\+/g, "%20");
   }
   function qrImg(text) {
