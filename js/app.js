@@ -803,8 +803,8 @@
     const box = h("div");
     let tab = "pending";
     main.append(h("section.sec", null, h("h1", null, "Payments"),
-      h("p.muted", { style: "margin:0" }, "Only you see this page. Match each UTR and amount with your bank app, then approve. The student gets an email at once. ",
-        h("a", { href: "#pay" }, "See the student pay page →"))));
+      h("p.muted", { style: "margin:0" }, "Only you see this page. Match each UTR and amount with your bank app, then approve. The student gets an email at once."),
+      h("p", { style: "margin:8px 0 0" }, h("a.btn.primary.sm", { href: "#pay" }, "Preview pay page (QR) →"))));
     const tabs = h("div.controls");
     main.append(tabs, box);
     const draw = () => {
