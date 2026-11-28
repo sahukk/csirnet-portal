@@ -1,5 +1,5 @@
 -- csirnet.ankurx.in — private settings (run once). Read only by logged-in people; written only by the admin.
--- Keeps the UPI ID out of the public website files.
+-- Keeps the UPI ID out of the public website files. The real value is set in the Supabase SQL editor, never committed.
 create table if not exists public.app_settings (
   key text primary key,
   value jsonb not null,
@@ -14,5 +14,5 @@ grant select, insert, update, delete on public.app_settings to authenticated;
 revoke all on public.app_settings from anon;
 
 insert into public.app_settings (key, value) values
-  ('upi', '{"UPI_ID": "16822861@upi", "PAYEE_NAME": "KRISHNA KUMAR SAHU"}')
+  ('upi', '{"UPI_ID": "your-id@bank", "PAYEE_NAME": "PAYEE NAME"}')
 on conflict (key) do update set value = excluded.value, updated_at = now();
