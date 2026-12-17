@@ -1,18 +1,24 @@
-# Calls the database every 3 days so the free Supabase project never pauses.
-# Needs two repository secrets: SUPABASE_URL and SUPABASE_ANON_KEY (Settings -> Secrets and variables -> Actions).
+# Keeps the free Supabase project awake. Runs every day (Supabase pauses free
+# projects after about a week of low activity; the old 3-day ping was not enough
+# - the project paused on 7 Dec 2026 despite it).
+# Needs two repository secrets: SUPABASE_URL and SUPABASE_ANON_KEY.
 name: keep-alive
 on:
   schedule:
-    - cron: "17 3 */3 * *"
+    - cron: "17 3 * * *"
+    - cron: "47 15 * * *"
   workflow_dispatch:
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase
+      - name: Ping Supabase (database, table read, login service)
         env:
           URL: ${{ secrets.SUPABASE_URL }}
           KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -z "$URL" ]; then echo "Supabase not connected yet"; exit 0; fi
-          curl -fsS -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{}'
+          H=(-H "apikey: $KEY" -H "Authorization: Bearer $KEY")
+          curl -fsS -X POST "$URL/rest/v1/rpc/ping" "${H[@]}" -H "Content-Type: application/json" -d '{}'; echo
+          curl -fsS "$URL/rest/v1/sections?select=*&limit=1" "${H[@]}" -o /dev/null && echo "table read ok"
+          curl -fsS "$URL/auth/v1/health" -H "apikey: $KEY" -o /dev/null && echo "auth ok"
